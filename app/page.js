@@ -25,6 +25,8 @@ import { annotateStructure } from "./lib/smc";
 import { vwapCrossSignal } from "./lib/vwapCross";
 import { loadPersisted, savePersisted } from "./lib/storage";
 import { ALLOCATION, BAND, BACKTEST, allocationPlan } from "./lib/allocation";
+import { DAY_INDICES, dayOptionsVerdict, isExpiryDay, settleEntry, atmStrike } from "./lib/dayOptions";
+import DAY_MODEL from "./lib/dayOptionsModel.json";
 import { AI_PROVIDERS, maskKey } from "./lib/aiProviders";
 import { loadAiKeys, loadAiKeyMeta, saveAiKey, clearAiKey } from "./lib/aiKeys";
 import { loadAdminToken, saveAdminToken, adminHeaders } from "./lib/adminToken";
@@ -3188,6 +3190,144 @@ function InvestTab({ C, S }) {
   );
 }
 
+const DAY_KEY = "scalpai-dayopt-v1";
+const istDayKey = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const istMinutes = (d = new Date()) => {
+  const [h, m] = d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false }).split(":").map(Number);
+  return h * 60 + m;
+};
+
+/**
+ * One-day option check. The fair price of an expiry-day ATM straddle, from
+ * spot and the previous VIX close, using the multiplier the engine measured
+ * (engine/README.md#one-day-options). The user types the straddle their broker
+ * shows; the card says whether it is rich, cheap or fair, and keeps a journal
+ * in this browser so the call can be checked against what happened.
+ */
+function DayOptionsCard({ C, S }) {
+  const [symbol, setSymbol] = useState("NIFTY");
+  const [quotes, setQuotes] = useState({});
+  const [vix, setVix] = useState(null);
+  const [straddle, setStraddle] = useState("");
+  const [journal, setJournal] = useState([]);
+
+  useEffect(() => {
+    try { setJournal(JSON.parse(localStorage.getItem(DAY_KEY) || "[]")); } catch { /* private mode */ }
+  }, []);
+  const saveJournal = useCallback((next) => {
+    setJournal(next);
+    try { localStorage.setItem(DAY_KEY, JSON.stringify(next.slice(-200))); } catch { /* private mode */ }
+  }, []);
+
+  const load = useCallback(async () => {
+    const [v, ...qs] = await Promise.all([fetchStockQuote("^INDIAVIX"), ...DAY_INDICES.map((i) => fetchStockQuote(i.yahoo))]);
+    setVix(v?.previousClose > 0 ? v.previousClose : null);
+    const next = {};
+    DAY_INDICES.forEach((i, k) => { if (qs[k]?.current > 0) next[i.symbol] = qs[k]; });
+    setQuotes(next);
+  }, []);
+  useEffect(() => { load(); const id = setInterval(load, 60000); return () => clearInterval(id); }, [load]);
+
+  // Settle rows once their day has closed: today's after 15:30 from the live
+  // price, the most recent earlier day from the quote's previous close.
+  useEffect(() => {
+    const today = istDayKey();
+    const after = istMinutes() >= 15 * 60 + 30;
+    let changed = false;
+    const next = journal.map((e) => {
+      if (e.close != null) return e;
+      const q = quotes[e.symbol];
+      if (!q) return e;
+      const lastBefore = journal.filter((x) => x.symbol === e.symbol && x.day < today).map((x) => x.day).sort().pop();
+      let close = null;
+      if (e.day === today && after) close = q.current;
+      else if (e.day < today && e.day === lastBefore && q.previousClose) close = q.previousClose;
+      if (close == null) return e;
+      changed = true;
+      return { ...e, close, sellerPts: settleEntry(e, close, DAY_MODEL) };
+    });
+    if (changed) saveJournal(next);
+  }, [quotes, journal, saveJournal]);
+
+  const meta = DAY_INDICES.find((i) => i.symbol === symbol);
+  const spot = quotes[symbol]?.current;
+  const expiry = isExpiryDay(symbol, new Date());
+  const v = dayOptionsVerdict({ symbol, spot, vix, straddle: Number(straddle) || 0, model: DAY_MODEL });
+  const mins = istMinutes();
+  const inWindow = mins >= 9 * 60 + 20 && mins <= 10 * 60;
+  const strike = spot ? atmStrike(spot, meta.step) : null;
+  const callColor = { rich: C.yellow, cheap: C.blue, fair: C.muted }[v?.call] || C.muted;
+  const settled = journal.filter((e) => e.sellerPts != null);
+  const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const richAvg = avg(settled.filter((e) => e.call === "rich").map((e) => e.sellerPts));
+
+  const record = () => {
+    if (!v || !v.straddle) return;
+    const entry = { day: istDayKey(), symbol, spot, strike, vix, straddle: v.straddle, fair: v.fair, call: v.call };
+    saveJournal([...journal.filter((e) => !(e.day === entry.day && e.symbol === symbol)), entry]);
+  };
+
+  const pill = (active) => ({ background: active ? `${C.green}26` : "transparent", border: `1px solid ${active ? C.green + "66" : C.glassBorder}`, color: active ? C.green : C.muted, borderRadius: 999, padding: "4px 10px", fontSize: 11, fontWeight: 700, cursor: "pointer" });
+  const n0 = (x) => (x == null ? "—" : Math.round(x).toLocaleString("en-IN"));
+
+  return (
+    <div style={{ ...S.card, marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ fontWeight: 800, fontSize: 15 }}>One-day straddle check</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {DAY_INDICES.map((i) => <button key={i.symbol} onClick={() => setSymbol(i.symbol)} style={pill(symbol === i.symbol)}>{i.symbol}</button>)}
+        </div>
+      </div>
+      <div style={{ color: C.muted, fontSize: 11, marginTop: 4 }}>
+        Spot {n0(spot)} · VIX (prev close) {vix ? vix.toFixed(2) : "—"} · ATM {n0(strike)} · expiry {meta.expiry}{expiry ? " — today" : ""}
+      </div>
+
+      {v && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, marginTop: 10 }}>
+          {[["Fair straddle", v.fair, C.text], ["Sell above", v.sellerBreakeven, C.yellow], ["Buy below", v.buyerBreakeven, C.blue]].map(([l, x, col]) => (
+            <div key={l} style={{ background: C.dim, borderRadius: 12, padding: "8px 10px", minWidth: 0 }}>
+              <div style={{ color: C.muted, fontSize: 10, textTransform: "uppercase" }}>{l}</div>
+              <div style={{ color: col, fontWeight: 800, fontSize: 16 }}>{n0(x)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {v && (
+        <div style={{ color: C.muted, fontSize: 11, marginTop: 8 }}>
+          Open-to-close move: half of days under {n0(v.ranges["0.5"])} pts, 19 in 20 under {n0(v.ranges["0.95"])}, 1 in 100 over {n0(v.ranges["0.99"])}.
+        </div>
+      )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, marginTop: 10, alignItems: "center" }}>
+        <input inputMode="decimal" placeholder={`ATM ${n0(strike)} CE + PE premium`} aria-label="Straddle premium" value={straddle}
+          onChange={(e) => setStraddle(e.target.value.replace(/[^0-9.]/g, ""))}
+          style={{ background: C.dim, border: `1px solid ${C.glassBorder}`, borderRadius: 10, color: C.text, padding: "8px 10px", fontSize: 14, minWidth: 0 }} />
+        <button onClick={record} disabled={!v?.straddle} style={{ ...pill(Boolean(v?.straddle)), padding: "8px 12px" }}>Log</button>
+      </div>
+
+      {v?.straddle && (
+        <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 12, border: `1px solid ${callColor}55`, background: `${callColor}14` }}>
+          <div style={{ color: callColor, fontWeight: 800, fontSize: 13, textTransform: "uppercase" }}>
+            {v.call === "rich" ? `Rich by ~${n0(v.edge)} pts — favours a hedged seller` : v.call === "cheap" ? `Cheap by ~${n0(v.edge)} pts — favours a buyer` : "Fair — no edge, stand aside"}
+          </div>
+          <div style={{ color: C.muted, fontSize: 11, marginTop: 4, lineHeight: 1.5 }}>
+            {v.call === "rich" && `Sell only with wings (an iron fly): 1 day in 20 moves more than ${n0(v.ranges["0.95"])} points. `}
+            {v.call === "cheap" && "A straddle buyer still loses on about half of days; the edge is in the average, not each day. "}
+            {!expiry && "Not this index's expiry day: the quote includes time value for later days, so it will look rich. Compare on expiry day only. "}
+            {expiry && !inWindow && "Measured from a 09:20 entry; later in the day less of the move is left, so this fair value is too high. "}
+          </div>
+        </div>
+      )}
+
+      <div style={{ color: C.muted, fontSize: 10, marginTop: 10, lineHeight: 1.5 }}>
+        Fair = {v ? v.r.toFixed(3) : "—"} × spot × VIX / √252, measured {DAY_MODEL.measured} over {DAY_MODEL.indices[symbol]?.n} sessions; costs {DAY_MODEL.straddle_cost_pts} pts round trip.
+        The fair value is measured. Whether rich quotes really pay is not yet known; the log is there to find out.
+        {settled.length > 0 && ` Your log: ${settled.length} settled, seller average ${avg(settled.map((e) => e.sellerPts)).toFixed(1)} pts${richAvg != null ? `, on "rich" days ${richAvg.toFixed(1)}` : ""}.`}
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [theme, setTheme] = useState("dark");
   const C = THEMES[theme];
@@ -4466,6 +4606,8 @@ Tabs: ${CHAT_TABS.join("|")}`;
         S={S}
       />
 
+      <div style={{ color: C.muted, fontSize: 11, fontWeight: 800, textTransform: "uppercase", margin: "16px 2px 8px" }}>One-day options</div>
+      <DayOptionsCard C={C} S={S} />
       <div style={{ color: C.muted, fontSize: 11, fontWeight: 800, textTransform: "uppercase", margin: "16px 2px 8px" }}>Your stocks · strongest first</div>
       {portfolioSuggestionItems.length === 0 ? (
         <div style={{ ...S.card, textAlign: "center", color: C.muted, padding: 18 }}>
