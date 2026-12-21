@@ -1730,6 +1730,127 @@ def cmd_positional(args) -> int:
         return 0
     return 1
 
+
+def cmd_day_options(args) -> int:
+    """One-day option trades: what moves, what a straddle should cost, and
+    whether today's quote is rich or cheap against that."""
+    import json as _json
+    import statistics as _st
+    from datetime import datetime
+
+    from .backtest import day_options as do
+    from .data.timeutil import IST
+    from .backtest.regime import load_vix
+
+    store = CandleStore()
+    vix = load_vix(store)
+    today = now_ist().strftime("%Y-%m-%d")
+
+    def measure() -> dict:
+        out = {}
+        five = do.sessions(store.read("NIFTY", "INDEX", "5m"), vix._prev)
+        out["NIFTY"] = (do.multiplier([s for s in five if s.day < today]), five, "5m 09:20->close")
+        for sym in ("BANKNIFTY", "SENSEX"):
+            rows = [s for s in do.daily_sessions(store.read(sym, "INDEX", "1d"), vix._prev)
+                    if s.day < today]
+            if rows:
+                out[sym] = (do.multiplier(rows), rows, "daily open->close")
+        return out
+
+    if args.action == "research":
+        res = measure()
+        print("\n  How far each index moves from the open to the close, in units of the")
+        print("  day's VIX-implied sigma (spot x VIX / sqrt 252). Normal returns would give 0.80.")
+        print(f"\n  {'index':10} {'bars':18} {'days':>5} {'R all':>6} {'R recent':>9} "
+              f"{'p50':>5} {'p80':>5} {'p95':>5} {'p99':>5}")
+        for sym, (m, rows, how) in res.items():
+            q = m.quantiles
+            print(f"  {sym:10} {how:18} {m.n:5d} {m.mean:6.3f} {m.recent_mean:9.3f} "
+                  f"{q['0.5']:5.2f} {q['0.8']:5.2f} {q['0.95']:5.2f} {q['0.99']:5.2f}")
+        m, rows, _ = res["NIFTY"]
+        print("\n  NIFTY by year: " + "  ".join(f"{y} {v:.2f}" for y, v in m.by_year.items()))
+        exp = [s.r for s in rows if s.expiry]
+        oth = [s.r for s in rows if not s.expiry]
+        print(f"  expiry days {_st.fmean(exp):.3f} (n={len(exp)})   other days "
+              f"{_st.fmean(oth):.3f} (n={len(oth)})")
+        quart = sorted(rows, key=lambda s: s.vix)
+        k = len(quart) // 4
+        print("  by VIX quartile: " + "  ".join(
+            f"{quart[i * k].vix:.0f}-{quart[min((i + 1) * k, len(quart)) - 1].vix:.0f}: "
+            f"{_st.fmean(s.r for s in quart[i * k:(i + 1) * k]):.2f}" for i in range(4)))
+        mom = do.intraday_momentum(store.read("NIFTY", "INDEX", "5m"))
+        print("\n  Rejected: intraday momentum into the last half hour (points per trade, gross)")
+        for name, x in mom.items():
+            print(f"    signal {name:11} n={x['n']}  mean {x['mean_pts']:+.2f}  t {x['t']:.2f}  "
+                  f"hit {x['hit']:.1%}")
+        print(f"    an ATM option round trip costs ~{do.STRADDLE_COST_PTS / 2:.1f}+ index points: neither clears it")
+        if args.export:
+            model = do.model_from({k: v[0] for k, v in res.items()}, today)
+            print(f"\n  wrote {do.export(model)}")
+        return 0
+
+    if args.action == "check":
+        model = _json.loads(do.EXPORT.read_text())["indices"].get(args.symbol)
+        if not model:
+            print(f"  no measured multiplier for {args.symbol}; run day-options research --export")
+            return 1
+        spot, level, straddle, strike = args.spot, args.vix, args.straddle, None
+        if args.live:
+            try:
+                from .backtest.calibrate import measure_chain
+                chain = get_source("fyers").option_chain(args.symbol, strike_count=4)
+                rows, meta = measure_chain(chain)
+                spot, level = meta["spot"], meta["vix"]
+                strike = min({r.strike for r in rows}, key=lambda k: abs(k - spot))
+                legs = {r.option_type: r.mid for r in rows if r.strike == strike}
+                straddle = legs.get("CE", 0) + legs.get("PE", 0) if len(legs) == 2 else None
+                print(f"  live chain: strike {strike}, CE+PE mid {straddle}, expiry "
+                      f"{meta['expiry_date']} ({meta['days_to_expiry']:.1f}d)")
+                if meta["days_to_expiry"] > 1.2:
+                    print("  ! not an expiry-day straddle: part of its premium is for later days,")
+                    print("    so it will look rich against a one-day fair value. Compare on expiry days.")
+            except Exception as e:
+                print(f"  cannot read the live chain ({e}); pass --spot --vix --straddle instead")
+                return 1
+        if not spot or not level:
+            print("  need --spot and --vix (previous VIX close), or --live")
+            return 1
+        v = do.verdict(spot, level, model["r"], model["quantiles"], straddle)
+        print(f"\n  {args.symbol}  spot {spot:,.1f}  VIX {level:.2f}  R {v.r:.3f}")
+        print(f"  fair straddle (expected |move| to close)  {v.fair:7.1f} pts")
+        print(f"  sell only above                            {v.seller_breakeven:7.1f}")
+        print(f"  buy only below                             {v.buyer_breakeven:7.1f}")
+        print("  move not exceeded on: " + "  ".join(
+            f"{float(q):.0%} of days {x:.0f}" for q, x in v.ranges.items()))
+        print(f"\n  {v.call.upper()}: {v.reason}")
+        if args.record and straddle:
+            path = do.record({"day": today, "symbol": args.symbol, "spot": spot, "vix": level,
+                              "strike": strike or round(spot / 50) * 50, "straddle": straddle,
+                              "fair": v.fair, "call": v.call})
+            print(f"  recorded in {path}")
+        return 0
+
+    if args.action == "journal":
+        if not do.JOURNAL.exists():
+            print("  journal is empty: record with day-options check ... --record")
+            return 0
+        entries = [_json.loads(x) for x in do.JOURNAL.read_text().splitlines() if x.strip()]
+        closes = {}
+        for sym in {e["symbol"] for e in entries}:
+            for c in store.read(sym, "INDEX", "1d"):
+                closes[(datetime.fromtimestamp(c.ts / 1000, tz=IST).strftime("%Y-%m-%d"), sym)] = c.c
+        done = do.settle(entries, closes)
+        print(f"\n  {len(entries)} quotes recorded, {len(done)} settled")
+        for d in done:
+            print(f"  {d['day']} {d['symbol']:9} straddle {d['straddle']:7.1f} fair {d['fair']:7.1f} "
+                  f"{d['call']:6} seller {d['seller_pts']:+7.1f}")
+        if done:
+            rich = [d["seller_pts"] for d in done if d["call"] == "rich"]
+            print(f"\n  seller, all days {_st.fmean(d['seller_pts'] for d in done):+.1f} pts/unit; "
+                  f"on 'rich' days {(_st.fmean(rich) if rich else float('nan')):+.1f} (n={len(rich)})")
+        return 0
+    return 1
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="engine.cli", description="ScalpAI v2 engine")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -2022,6 +2143,17 @@ def main(argv: list[str] | None = None) -> int:
     po.add_argument("--save", action="store_true", help="record the plan in the forward book")
     po.add_argument("--refresh", action="store_true", help="re-download prices from Yahoo")
     po.set_defaults(fn=cmd_positional)
+
+    dop = sub.add_parser("day-options", help="one-day options: fair straddle from VIX, rich/cheap check, journal")
+    dop.add_argument("action", choices=["research", "check", "journal"])
+    dop.add_argument("--symbol", default="NIFTY", choices=["NIFTY", "BANKNIFTY", "SENSEX"])
+    dop.add_argument("--spot", type=float, help="index at 09:20")
+    dop.add_argument("--vix", type=float, help="India VIX, previous close")
+    dop.add_argument("--straddle", type=float, help="ATM CE + PE premium you can trade at")
+    dop.add_argument("--live", action="store_true", help="read spot, VIX and straddle from the Fyers chain")
+    dop.add_argument("--record", action="store_true", help="add the quote to the forward journal")
+    dop.add_argument("--export", action="store_true", help="write the multipliers for the dashboard")
+    dop.set_defaults(fn=cmd_day_options)
 
     fa = sub.add_parser("fyers-auth", help="daily Fyers login (tokens expire each day)")
     fa.add_argument("--auth-code", help="the code from the redirect URL")
