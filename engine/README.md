@@ -1484,6 +1484,19 @@ band was not tuned. At 0%, 5% and 10% the CAGR is 16.2%, 16.6% and 16.0%. No
 parameter here was chosen by looking at the result. There is no signal at
 all, only the bet that these four assets do not all fall together.
 
+Rolling windows show how often a holder would actually have been ahead:
+
+| Holding period | Beat NIFTYBEES | Median lead | Worst year-on-year CAGR |
+|---|---|---|---|
+| 1 year | 63% of windows | +3.5 pts | allocation −7.7%, NIFTYBEES −28.8% |
+| 3 years | 82% | +3.0 pts | allocation +3.2%, NIFTYBEES −2.9% |
+| 5 years | 92% | +2.5 pts | allocation +6.4%, NIFTYBEES −0.7% |
+
+One year in three it lags. That is the price of the smaller drawdowns, and
+anyone who abandons the mix after a lagging year gets neither. The result
+also does not hinge on the NASDAQ leg alone. Equal thirds of NIFTYBEES,
+JUNIORBEES and GOLDBEES made +13.5% with a −24.7% max drawdown.
+
 That bet is also its weakness. 2012–2026 was a good stretch for gold, for US
 tech, and for holding dollars against the rupee. A decade in which all three
 reverse would make this lag NIFTY. The return is diversification, not alpha.
