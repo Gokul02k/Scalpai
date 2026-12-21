@@ -1486,7 +1486,7 @@ all, only the bet that these four assets do not all fall together.
 
 Rolling windows show how often a holder would actually have been ahead:
 
-| Holding period | Beat NIFTYBEES | Median lead | Worst year-on-year CAGR |
+| Holding period | Beat NIFTYBEES | Median lead | Worst annualised return |
 |---|---|---|---|
 | 1 year | 63% of windows | +3.5 pts | allocation −7.7%, NIFTYBEES −28.8% |
 | 3 years | 82% | +3.0 pts | allocation +3.2%, NIFTYBEES −2.9% |
