@@ -162,10 +162,16 @@ def decide_signal_log(last_entry: dict | None, next_entry: dict) -> str:
     return "skip"
 
 
+LEVEL_KEYS = ("price", "entry", "target", "stopLoss", "rr")
+
+
 def merge_signal_log_entry(prev: dict, nxt: dict) -> dict:
     peak = max(prev.get("peakConfidence", prev["confidence"]), nxt["confidence"])
     strength = get_signal_strength(peak)
     merged = {**nxt}
+    # The trade is the first signal's: grading starts at firstTs, so keep the
+    # levels issued then (mirrors mergeSignalLogEntry in signalLog.js).
+    merged.update({k: prev[k] for k in LEVEL_KEYS if k in prev})
     merged.update(
         id=prev["id"],
         firstTs=prev.get("firstTs") or prev["ts"],

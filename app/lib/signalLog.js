@@ -125,12 +125,21 @@ export function decideSignalLog(lastEntry, nextEntry) {
   return 'skip';
 }
 
-/** Fold a new reading into an existing row, keeping the peak and first-seen time. */
+/**
+ * Fold a new reading into an existing row, keeping the peak and first-seen time.
+ *
+ * The trade is the first signal's: grading starts at `firstTs`, so the levels
+ * must be the ones issued then. Taking the newer reading's entry and stop let a
+ * later, higher stop be "hit" by a bar from before it existed.
+ */
 export function mergeSignalLogEntry(prev, next) {
   const peakConfidence = Math.max(prev.peakConfidence ?? prev.confidence, next.confidence);
   const strength = getSignalStrength(peakConfidence);
+  const firstLevels = {};
+  for (const k of LEVEL_KEYS) if (k in prev) firstLevels[k] = prev[k];
   return {
     ...next,
+    ...firstLevels,
     id: prev.id,
     firstTs: prev.firstTs ?? prev.ts,
     firstTime: prev.firstTime ?? prev.time,
@@ -141,6 +150,9 @@ export function mergeSignalLogEntry(prev, next) {
     outcome: next.outcome ?? prev.outcome,
   };
 }
+
+/** The fields that define the trade a row stands for. */
+const LEVEL_KEYS = ['price', 'entry', 'target', 'stopLoss', 'rr'];
 
 export function isLoggableNiftySignal(finalCall) {
   if (!finalCall) return false;
