@@ -86,7 +86,7 @@ eventually be an order-placing process.
 engine/
 ├── data/          provider adapters, SQLite archive, IST + NSE holiday calendar
 ├── core/          strategy ported from app/lib/*.js, behaviourally identical
-├── backtest/      replay, cost models, variant comparison, option re-pricing
+├── backtest/      replay, cost models, option re-pricing, one-day straddle fair value
 ├── research/      hypothesis tests with multiple-testing correction
 ├── ml/            signal features and the walk-forward-validated filter
 ├── live/          paper trading: live ticks, strike selection, the book
@@ -97,7 +97,8 @@ engine/
 
 Commands: `status`, `probe`, `sync`, `inventory`, `serve`, `backtest`, `ab`,
 `strategies`, `sweep`, `smc`, `vwap-cross`, `ml`, `costs`, `option-pnl`,
-`regime`, `research`, `train`, `paper`, `cross-paper`, `positional`, `fyers-auth`.
+`regime`, `research`, `train`, `paper`, `cross-paper`, `positional`, `day-options`,
+`fyers-auth`.
 `python -m engine.cli <command> --help` lists each one's options.
 
 ### On the port
@@ -1566,6 +1567,84 @@ AUC rose to 0.58 but the scalp still does not clear costs. The saved
 `var/filter.txt` was fit on the old labels. `load_model` now flags any model
 without `replay_version` 2 as stale, and `paper` prints that warning at
 startup.
+
+---
+
+## One-day options
+
+```bash
+.venv/bin/python -m engine.cli day-options research --export   # measure, write the dashboard's model
+.venv/bin/python -m engine.cli day-options check --spot 25700 --vix 13.4 --straddle 120 --record
+.venv/bin/python -m engine.cli day-options check --live --record  # from the Fyers chain
+.venv/bin/python -m engine.cli day-options journal                # how the recorded calls did
+```
+
+Every intraday option trade is a bet on how far the index moves against the
+premium paid for that move. There is no option history in the archive, so no
+past straddle price can be replayed. The size of the move can be measured
+exactly, though, and it turns out to scale with the previous day's India VIX:
+
+    E|close - price at 09:20|  =  R x spot x VIX / sqrt(252)
+
+| Index | Sessions | R, all | R, since Sep 2024 | 95% of days under | 99% |
+|---|---|---|---|---|---|
+| NIFTY (5m, 09:20 → close) | 2,249 | **0.517** | 0.517 | 1.35 | 1.97 |
+| BANK NIFTY (daily open → close) | 2,834 | 0.715 | 0.657 | 1.90 | 2.78 |
+| SENSEX (daily open → close) | 2,828 | 0.563 | 0.588 | 1.46 | 2.14 |
+
+For NIFTY, R stays between 0.49 and 0.56 in every year from 2017 to 2026.
+It is 0.49–0.54 in every VIX quartile, and 0.520 on expiry days against
+0.516 on other days. Normally distributed returns at VIX volatility would
+give 0.80. The day's move is therefore about two thirds of what VIX implies,
+partly because VIX also prices the overnight gap.
+
+That makes the fair value of an expiry-day ATM straddle, opened at 09:20 and
+held to the close, something anyone can compute before trading. On a 25,700
+NIFTY with VIX at 13, it is about 108 points:
+
+* A quote more than 3 points of costs plus a 5-point margin **above** it is
+  *rich*. A seller is ahead on an average day, but only with defined risk (an
+  iron fly), because 1 day in 20 moves more than 1.35 sigma.
+* A quote that far **below** it is *cheap*. A buyer is ahead on average, and
+  still loses on about half of days.
+* Anything between is no trade.
+
+**What is not established yet** is whether the market's straddle is ever
+rich or cheap by enough to matter. That needs real quotes, which this
+archive does not have. `check --record` and the dashboard's **Log** button
+build that sample. `journal` settles each entry against the close and
+reports what a seller made, both on all days and on the days called rich.
+Treat the rich/cheap call as a hypothesis until about 50 expiry days are
+logged.
+
+Three limits apply:
+
+* **Compare only on the index's own expiry day.** NIFTY expires every
+  Tuesday, SENSEX every Thursday, and BANK NIFTY on the last Tuesday of the
+  month. On other days the quote carries time value for later sessions and
+  always looks rich. The expiry calendar ignores holiday shifts.
+* **The fair value is for a 09:20 entry.** Later in the day less of the move
+  remains, and the figure overstates it.
+* **BANK NIFTY and SENSEX use daily bars,** and so are measured from the open
+  rather than from 09:20.
+
+### Rejected: intraday momentum into the close
+
+Gao, Han, Li and Zhou (2018) found that the first half hour predicts the
+last half hour in US index futures. On NIFTY, 2,247 sessions:
+
+| Signal | Mean, index pts per trade, gross | t | Hit rate |
+|---|---|---|---|
+| Previous close → 10:00 | +0.30 | 0.40 | 51.2% |
+| 10:00 → 15:00 | +1.41 | 1.85 | 52.7% |
+
+Neither result is significant, and neither clears the ~1.5 points an ATM
+option round trip costs. Together with the
+[VWAP cross](#the-ema-9--vwap-cross-measured),
+[smart-money setup](#the-smart-money-setup-measured) and the
+[v1 scalp](#the-filter-after-the-look-ahead-fix), that makes four
+directional intraday ideas measured here, none of which pays. Pricing the
+move, rather than guessing its direction, is what is left.
 
 ---
 

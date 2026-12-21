@@ -87,6 +87,18 @@ without selling anything.
 Re-measured on the corrected replay, the scalp's learned filter loses money at
 every keep fraction. The saved filter predates the fix and is flagged stale.
 
+### One-day options
+
+From 09:20 to the close, NIFTY moves on average 0.517 × spot × VIX/√252. The
+figure is stable in every year since 2017, so it gives a fair price for an
+expiry-day ATM straddle. The Home tab's **One-day straddle check** compares
+the straddle your broker quotes against it for NIFTY, SENSEX and BANK NIFTY,
+and says whether it is rich (favouring a hedged seller), cheap (favouring a
+buyer) or fair (no trade). The fair value is measured. Whether rich or cheap
+quotes actually pay is not yet known, and the **Log** button collects that
+evidence. Intraday momentum was tested and does not clear costs. See
+[one-day options](engine/README.md#one-day-options).
+
 > **Note.** The engine README's figures were measured before a look-ahead fix
 > in `engine/backtest/replay.py`: the replay could resolve a trade on the very
 > bar that produced it. Fixing it moved this headline from a profit factor of
