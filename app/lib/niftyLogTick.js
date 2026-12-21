@@ -49,6 +49,12 @@ export async function runNiftyLogTick() {
     if (graded.changed) await saveNiftyLogs(graded.logs);
   } catch { /* grading is best-effort */ }
 
+  // After square-off (15:20) nothing new is opened, so nothing new is logged
+  // or sent. Grading above still runs to the close.
+  if (marketStatus.pastSquareOff) {
+    return { skipped: true, reason: 'past_square_off', label: marketStatus.label };
+  }
+
   const analysis = analyzeFromCandles(candles);
   const price = quote.data.current;
   const prev = quote.data.previousClose;

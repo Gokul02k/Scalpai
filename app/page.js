@@ -4135,7 +4135,9 @@ export default function App() {
     // anything logged from either is noise — and it used to be POSTed to the
     // shared server log too. The NIFTY log promises entries "during market
     // hours"; this is where that is enforced.
-    if (!isLive || !marketStatus.open || candles.NIFTY?.synthetic) return;
+    // After square-off (15:20) the engine opens nothing, and a row logged now
+    // would be graded through the overnight gap. Grading has its own effect.
+    if (!isLive || !marketStatus.open || marketStatus.pastSquareOff || candles.NIFTY?.synthetic) return;
     // Gated exactly as the server cron gates it, so the two logs agree. The
     // engine verdict is left out on purpose: the cron cannot see the engine.
     const call = gateScalp(finalCalls.NIFTY, MIN_SCALP_POINTS.NIFTY);

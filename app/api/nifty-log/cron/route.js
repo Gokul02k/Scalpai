@@ -40,7 +40,10 @@ export async function GET(request) {
     //
     // Checked before the cooldown is claimed, so a call that cannot send does
     // not spend the slot a real verification would need.
-    if (!enabled) {
+    // Without storage the switch cannot exist, so "turn it on in Settings" would
+    // send the user to a toggle they cannot use; fall through to the claim,
+    // which reports storage_not_configured instead.
+    if (storage && !enabled) {
       return Response.json({
         test: true,
         config: {
