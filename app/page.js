@@ -8,7 +8,7 @@ import {
 import {
   Settings, ChevronRight, MessageCircle, X, Send, Newspaper,
   Briefcase, Home, ArrowUp, ArrowDown, Zap, RefreshCw,
-  Plus, Trash2, Bell, Sun, Moon, ScrollText, Info,
+  Plus, Trash2, Bell, Sun, Moon, ScrollText, Info, PieChart,
 } from "lucide-react";
 import {
   fetchAllMarketData, fetchRealMarketData, fetchEngineDecision, fetchCandles, fetchStockCandles, fetchNews, fetchStockQuote, fetchStockFundamentals, genFallbackCandles, SYMBOL_MAP,
@@ -24,6 +24,7 @@ import { preOpenTrend, postOpenTrend } from "./lib/trend";
 import { annotateStructure } from "./lib/smc";
 import { vwapCrossSignal } from "./lib/vwapCross";
 import { loadPersisted, savePersisted } from "./lib/storage";
+import { ALLOCATION, BAND, BACKTEST, allocationPlan } from "./lib/allocation";
 import { AI_PROVIDERS, maskKey } from "./lib/aiProviders";
 import { loadAiKeys, loadAiKeyMeta, saveAiKey, clearAiKey } from "./lib/aiKeys";
 import { loadAdminToken, saveAdminToken, adminHeaders } from "./lib/adminToken";
@@ -3055,6 +3056,138 @@ function AiKeysSheet({ keys, meta, shared, onSave, onClear, onClose, C, S }) {
   );
 }
 
+const INVEST_KEY = "scalpai-invest-v1";
+
+function loadInvest() {
+  try {
+    const raw = typeof window !== "undefined" && localStorage.getItem(INVEST_KEY);
+    const v = raw ? JSON.parse(raw) : null;
+    return { holdings: v?.holdings || {}, cash: v?.cash || "" };
+  } catch {
+    return { holdings: {}, cash: "" };
+  }
+}
+
+const inr = (v) => `₹${Math.round(v).toLocaleString("en-IN")}`;
+const pctFmt = (v, d = 1) => `${(v * 100).toFixed(d)}%`;
+
+/**
+ * The diversified ETF allocation, the one strategy here that beat holding
+ * NIFTY after costs (engine/README.md#positional-strategies). Holdings stay in
+ * this browser; nothing is sent anywhere and no order is placed.
+ */
+function InvestTab({ C, S }) {
+  const [state, setState] = useState(() => ({ holdings: {}, cash: "" }));
+  const [prices, setPrices] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [loadedAt, setLoadedAt] = useState(null);
+
+  useEffect(() => { setState(loadInvest()); }, []);
+  useEffect(() => {
+    try { localStorage.setItem(INVEST_KEY, JSON.stringify(state)); } catch { /* private mode */ }
+  }, [state]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    const quotes = await Promise.all(ALLOCATION.map((a) => fetchStockQuote(a.yahoo)));
+    const next = {};
+    ALLOCATION.forEach((a, i) => { if (quotes[i]?.current > 0) next[a.symbol] = quotes[i].current; });
+    setPrices(next);
+    setLoadedAt(new Date());
+    setLoading(false);
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const cash = Number(state.cash) || 0;
+  const plan = useMemo(() => allocationPlan({ prices, holdings: state.holdings, cash }),
+    [prices, state.holdings, cash]);
+  const setUnits = (sym, v) => setState((s) => ({ ...s, holdings: { ...s.holdings, [sym]: v.replace(/[^0-9]/g, "") } }));
+  const placed = plan.orders.filter((o) => o.side !== "HOLD");
+
+  const input = { background: C.dim, border: `1px solid ${C.glassBorder}`, borderRadius: 10, color: C.text, padding: "7px 9px", width: "100%", fontSize: 14, boxSizing: "border-box" };
+  const stat = (label, x, color) => (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ color: C.muted, fontSize: 10, textTransform: "uppercase", letterSpacing: 0.5 }}>{label}</div>
+      <div style={{ color, fontWeight: 800, fontSize: 15 }}>{pctFmt(x.cagr)} <span style={{ color: C.muted, fontWeight: 600, fontSize: 11 }}>a year</span></div>
+      <div style={{ color: C.muted, fontSize: 11 }}>worst fall {pctFmt(x.maxDd, 0)}</div>
+    </div>
+  );
+
+  return (
+    <div style={{ padding: "0 16px", display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={S.card}>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 4 }}>Four ETFs, equal weight</div>
+        <div style={{ color: C.muted, fontSize: 12, lineHeight: 1.5, marginBottom: 10 }}>
+          {ALLOCATION.map((a) => a.label).join(" · ")}. Rebalance only when one drifts more than {pctFmt(BAND, 0)} from {pctFmt(0.25, 0)}.
+          No prediction is involved: the return comes from holding things that rarely fall together.
+        </div>
+        <div style={{ display: "flex", gap: 12 }}>
+          {stat("This mix", BACKTEST.allocation, C.green)}
+          {stat("NIFTYBEES alone", BACKTEST.niftybees, C.muted)}
+        </div>
+        <div style={{ color: C.muted, fontSize: 10, marginTop: 8 }}>
+          Backtest since {BACKTEST.since}, after costs, measured {BACKTEST.measured}. Past mixes of gold, US tech and the rupee will not repeat exactly.
+        </div>
+      </div>
+
+      <div style={S.card}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <div style={{ fontWeight: 800, fontSize: 15 }}>What you hold</div>
+          <button onClick={refresh} disabled={loading} style={{ background: "transparent", border: `1px solid ${C.glassBorder}`, borderRadius: 999, color: C.muted, padding: "4px 10px", fontSize: 11, cursor: "pointer", display: "flex", gap: 4, alignItems: "center" }}>
+            <RefreshCw size={11} /> {loading ? "Loading" : loadedAt ? loadedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "Prices"}
+          </button>
+        </div>
+        {ALLOCATION.map((a) => (
+          <div key={a.symbol} style={{ display: "grid", gridTemplateColumns: "1fr 84px 64px", gap: 8, alignItems: "center", padding: "6px 0", borderTop: `1px solid ${C.glassBorder}` }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{a.symbol}</div>
+              <div style={{ color: C.muted, fontSize: 11 }}>{prices[a.symbol] ? `₹${prices[a.symbol].toFixed(2)}` : loading ? "…" : "no price"} · {a.label}</div>
+            </div>
+            <input inputMode="numeric" placeholder="units" aria-label={`${a.symbol} units`} value={state.holdings[a.symbol] || ""} onChange={(e) => setUnits(a.symbol, e.target.value)} style={input} />
+            <div style={{ textAlign: "right", fontSize: 12, fontWeight: 700, color: plan.value > 0 && Math.abs(plan.weightsNow[a.symbol] - a.weight) > BAND ? C.yellow : C.text }}>
+              {plan.value > 0 ? pctFmt(plan.weightsNow[a.symbol]) : "—"}
+            </div>
+          </div>
+        ))}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 148px", gap: 8, alignItems: "center", paddingTop: 8, borderTop: `1px solid ${C.glassBorder}` }}>
+          <div style={{ fontSize: 12, color: C.muted }}>New money to invest</div>
+          <input inputMode="numeric" placeholder="₹ 0" aria-label="New money to invest" value={state.cash} onChange={(e) => setState((s) => ({ ...s, cash: e.target.value.replace(/[^0-9]/g, "") }))} style={input} />
+        </div>
+        {plan.value > 0 && <div style={{ fontSize: 12, color: C.muted, marginTop: 8 }}>Holdings worth {inr(plan.value)}</div>}
+      </div>
+
+      <div style={S.card}>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 6 }}>What to place</div>
+        {loading && plan.missing.length > 0 ? (
+          <div style={{ color: C.muted, fontSize: 12 }}>Loading prices…</div>
+        ) : plan.missing.length > 0 ? (
+          <div style={{ color: C.yellow, fontSize: 12 }}>No price for {plan.missing.join(", ")} yet, so no orders. Tap refresh.</div>
+        ) : placed.length === 0 ? (
+          <div style={{ color: C.muted, fontSize: 12, lineHeight: 1.5 }}>
+            {plan.value > 0 ? "Every weight is inside the band. Nothing to do; check again next month." : "Enter your units, or an amount of new money, to see orders."}
+          </div>
+        ) : (
+          <>
+            <div style={{ color: plan.rebalance ? C.yellow : C.muted, fontSize: 12, marginBottom: 6 }}>
+              {plan.rebalance ? "A weight is past the band: these orders rebalance, including sales." : "Inside the band, so new money goes to what is underweight, with no sales and no tax."}
+            </div>
+            {placed.map((o) => (
+              <div key={o.symbol} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderTop: `1px solid ${C.glassBorder}`, fontSize: 13 }}>
+                <span style={{ fontWeight: 700 }}><span style={{ color: o.side === "BUY" ? C.green : C.red }}>{o.side}</span> {o.qty} {o.symbol}</span>
+                <span style={{ color: C.muted }}>{inr(o.value)}</span>
+              </div>
+            ))}
+          </>
+        )}
+        <div style={{ color: C.muted, fontSize: 10, lineHeight: 1.5, marginTop: 10 }}>
+          Place these yourself at your broker, as delivery (CNC) orders. Before buying MON100, check its premium to iNAV; above about 2%, use a NASDAQ 100 fund-of-fund instead.
+          Units sold within a year are taxed at 20%. This is not investment advice.
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [theme, setTheme] = useState("dark");
   const C = THEMES[theme];
@@ -4687,6 +4820,7 @@ Tabs: ${CHAT_TABS.join("|")}`;
   const TABS = [
     { id: "dashboard", Icon: Home, label: "Home" },
     { id: "portfolio", Icon: Briefcase, label: "Portfolio" },
+    { id: "invest", Icon: PieChart, label: "Invest" },
     { id: "news", Icon: Newspaper, label: "News" },
     { id: "niftylog", Icon: ScrollText, label: "NIFTY Log" },
     { id: "settings", Icon: Settings, label: "Settings" },
@@ -4748,6 +4882,8 @@ Tabs: ${CHAT_TABS.join("|")}`;
             C={C}
             S={S}
           />
+        ) : tab === "invest" ? (
+          <InvestTab C={C} S={S} />
         ) : (
           renderActiveTab && renderActiveTab()
         )}
