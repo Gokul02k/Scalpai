@@ -1243,6 +1243,8 @@ def cmd_paper(args) -> int:
             return 1
         print(f"\n  filter    {path.name}  threshold {threshold:.4f} "
               f"(trained on {meta.get('trained_on', '?')} trades)")
+        if meta.get("stale"):
+            print(f"\n  WARNING   {meta['stale']}\n")
 
     config = PaperConfig(
         symbol=args.symbol, interval=args.interval, instrument=args.symbol,
@@ -1563,6 +1565,171 @@ def cmd_status(args) -> int:
     return 0
 
 
+
+def cmd_positional(args) -> int:
+    """Monthly ETF rotation and stock momentum: backtest, plan, review."""
+    import json
+    import warnings
+    from pathlib import Path
+
+    import pandas as pd
+
+    from .positional import backtest as pbt
+    from .positional import costs as pcosts
+    from .positional import data as pdata
+    from .positional import plan as pplan
+    from .positional import strategies as pst
+
+    warnings.filterwarnings("ignore", category=FutureWarning)
+
+    def pct(x: float) -> str:
+        return f"{x * 100:+6.1f}%" if x == x else "    n/a"
+
+    def row(name: str, r: "pd.Series", res=None) -> None:
+        s = pbt.summarize(r, pdata.CASH_RATE)
+        extra = (f" {res.stats(pdata.CASH_RATE)['turnover_pa']:5.2f}x"
+                 f" {res.stats(pdata.CASH_RATE)['cost_pa'] * 100:5.2f}%") if res else " " * 14
+        print(f"  {name[:34]:34} {pct(s['cagr'])} {pct(pbt.after_tax_cagr(r))} "
+              f"{s['vol'] * 100:5.1f}% {s['sharpe']:5.2f} {pct(s['max_dd'])}{extra}")
+
+    header = (f"  {'':34} {'CAGR':>7} {'post-tax':>7} {'vol':>6} {'Sharpe':>5} "
+              f"{'max DD':>7} {'turn':>6} {'cost':>6}")
+
+    if args.action == "backtest":
+        if args.what in ("allocation", "all"):
+            etf = pdata.etf_closes(refresh=args.refresh)
+            start = pplan.ALLOCATION_START
+            print(f"\n  Diversified ETF allocation, from {start}, costs "
+                  f"{pcosts.etfs().round_trip * 100:.2f}% round trip. Bands are not tuned:")
+            print("  the result barely moves across them, which is the point of showing them.")
+            print(header)
+            for band in (0.0, 0.05, 0.10):
+                s = pst.Allocation(band=band)
+                r = pbt.run(s.name, etf, s, pcosts.etfs(), start=start)
+                row(f"equal 4, band {band:.0%}", r.returns, r)
+            hold = pbt.run("hold", etf, pst.buy_and_hold("NIFTYBEES"), pcosts.etfs(), start=start)
+            row("hold NIFTYBEES", hold.returns, hold)
+            print("  (post-tax here assumes every year's gain is short-term; holding a year")
+            print("  and rebalancing with new money does better, see `positional plan`.)")
+        if args.what in ("sectors", "all"):
+            sec = pdata.sector_closes(refresh=args.refresh)
+            start = "2012-03-01"
+            print(f"\n  Sector rotation across {sec.shape[1]} NSE sector indices, from {start}")
+            print(header)
+            grid = [pst.Rotation(lookbacks=lb, top=top) for lb in ((3, 6, 12), (6,), (1, 3, 6))
+                    for top in (1, 2, 3)]
+            res = pplan.evaluate(sec, grid, pcosts.etfs(slippage=0.0015), start)
+            for k, v in res.items():
+                row(k, v.returns, v)
+            ew = pbt.run("ew", sec, pst.equal_weight(), pcosts.etfs(), start=start)
+            row("equal weight, all sectors", ew.returns, ew)
+            wf, _ = pbt.walk_forward(res, pplan.TRAIN_YEARS, pdata.CASH_RATE)
+            row("rotation, walk-forward", wf)
+            row("equal weight, same period", ew.returns[wf.index[0]:])
+            print("  Price indices, no dividends, so compare rows with each other only.")
+        if args.what in ("momentum", "all"):
+            px = pplan.stock_prices(refresh=args.refresh)
+            print(f"\n  Stock momentum, NIFTY 200 (today's members), {args.start} .. "
+                  f"{px.index[-1].date()}, rebalanced monthly, costs {pcosts.stocks().round_trip * 100:.2f}% round trip")
+            res = pplan.evaluate(px, pplan.momentum_grid(), pcosts.stocks(), args.start)
+            print(header)
+            for k, v in res.items():
+                row(k, v.returns, v)
+            ew = pbt.run("ew", px, pst.equal_weight(exclude=(pplan.BENCH,)), pcosts.stocks(), start=args.start)
+            row("equal weight, same 200 stocks", ew.returns, ew)
+            bench = px[pplan.BENCH].pct_change(fill_method=None).fillna(0.0)[ew.returns.index]
+            row("NIFTY 50 price index", bench)
+            wf, picks = pbt.walk_forward(res, pplan.TRAIN_YEARS, pdata.CASH_RATE)
+            print(f"\n  Walk-forward (each year uses the best Sharpe of the {pplan.TRAIN_YEARS} before it):")
+            print(header)
+            row("momentum, walk-forward", wf)
+            row("equal weight, same period", ew.returns[wf.index[0]:])
+            row("NIFTY 50, same period", bench[wf.index[0]:])
+            print("\n  Year by year (walk-forward vs equal weight):")
+            ys = pd.DataFrame({"wf": pbt.yearly(wf), "ew": pbt.yearly(ew.returns[wf.index[0]:]),
+                               "nifty": pbt.yearly(bench[wf.index[0]:])})
+            for y, r in ys.iterrows():
+                pk = dict(picks).get(y, "")
+                print(f"    {y}  {pct(r['wf'])}  {pct(r['ew'])}  {pct(r['nifty'])}   {pk}")
+            try:
+                sc = pplan.survivorship_check(res["momentum top30 buf1.5"], ew)
+                print(f"\n  Survivorship check, {sc['since']} on (CAGR):")
+                print(f"    real NIFTY200 Momentum 30 ETF   {pct(sc['real_momentum_etf'])}   <- point-in-time members")
+                print(f"    this backtest, top 30           {pct(sc['backtest_momentum'])}   <- today's members")
+                print(f"    equal weight, today's members   {pct(sc['backtest_equal_weight'])}")
+                print(f"    NIFTYBEES                       {pct(sc['niftybees'])}")
+                print("  The backtest's lead is mostly survivorship: it picks from stocks already")
+                print("  known to have done well enough to be in the index today. Do not trade it.")
+            except Exception as e:  # network, or the ETF delisted
+                print(f"\n  survivorship check unavailable: {e}")
+        if args.what in ("rotation", "all"):
+            etf = pdata.etf_closes(refresh=args.refresh)
+            print(f"\n  ETF rotation ({', '.join(pdata.ETFS)}), from 2012-06, costs "
+                  f"{pcosts.etfs().round_trip * 100:.2f}% round trip")
+            res = pplan.evaluate(etf, pplan.rotation_grid(), pcosts.etfs(), "2012-06-01")
+            print(header)
+            for k, v in res.items():
+                row(k, v.returns, v)
+            hold = pbt.run("hold", etf, pst.buy_and_hold("NIFTYBEES"), pcosts.etfs(), start="2012-06-01")
+            row("hold NIFTYBEES", hold.returns, hold)
+            wf, _ = pbt.walk_forward(res, pplan.TRAIN_YEARS, pdata.CASH_RATE)
+            print()
+            row("rotation, walk-forward", wf)
+            row("hold NIFTYBEES, same period", hold.returns[wf.index[0]:])
+        return 0
+
+    if args.action == "plan":
+        holdings = {}
+        if args.holdings:
+            raw = json.loads(Path(args.holdings).read_text())
+            holdings = {k.removesuffix(".NS").upper(): int(v) for k, v in raw.items()}
+            unknown = set(holdings) - set(pdata.ETFS)
+            if unknown:
+                print(f"  ignoring holdings outside the allocation: {', '.join(sorted(unknown))}")
+        plan = pplan.build(holdings=holdings, cash=args.cash, refresh=args.refresh)
+        bk = plan["backtest"]
+        print(f"\n  Diversified allocation, prices as of {plan['asof']}")
+        print("  " + "  ".join(f"{a} {w:.0%}" for a, w in plan["target"].items())
+              + f"   (rebalance when any weight drifts more than {plan['band']:.0%})")
+        print(f"\n  {'backtest':34} {'CAGR':>7} {'post-tax':>7} {'Sharpe':>6} {'max DD':>7}")
+        for label, key in (("allocation, 2012..", "allocation"),
+                           ("  first half, 2012-2018", "allocation_first_half"),
+                           ("  second half, 2019..", "allocation_second_half"),
+                           ("hold NIFTYBEES, 2012..", "hold_niftybees")):
+            x = bk[key]
+            print(f"  {label:34} {pct(x['cagr'])} {pct(x['post_tax_cagr'])} {x['sharpe']:6.2f} {pct(x['max_dd'])}")
+        if plan["portfolio_value"]:
+            print(f"\n  Your holdings: Rs {plan['portfolio_value']:,.0f}")
+            for a, w in plan["target"].items():
+                print(f"    {a:11} now {plan['weights_now'][a]:6.1%}   target {w:6.1%}")
+            print("  " + ("Drift is past the band: rebalance." if plan["rebalance"]
+                          else "Within the band: no trade needed."
+                          + (" New cash is placed below without selling." if args.cash else "")))
+        if plan["orders"]:
+            print(f"\n  {'ETF':11} {'side':5} {'units':>7} {'price':>9} {'value':>12}")
+            for o in plan["orders"]:
+                if o["side"] != "HOLD":
+                    print(f"  {o['symbol']:11} {o['side']:5} {o['qty']:7d} {o['price']:9.2f} {o['value']:12,.0f}")
+        elif not plan["portfolio_value"] and not args.cash:
+            print("\n  Pass --cash <rupees> to size a first purchase, or --holdings <file.json>.")
+        print()
+        for c in plan["caveats"]:
+            print(f"  ! {c}")
+        if args.save:
+            print(f"\n  saved {pplan.save(plan)} and appended to {pplan.BOOK}")
+        return 0
+
+    if args.action == "review":
+        rv = pplan.review()
+        if not rv.get("days"):
+            print(f"\n  {rv.get('records', 0)} saved plan(s), nothing to price forward yet.")
+            print("  Save one with: python -m engine.cli positional plan --save")
+            return 0
+        print(f"\n  Forward record since {rv['since']}: {rv['records']} plan(s), {rv['days']} sessions")
+        print(f"  allocation {pct(rv['allocation_return'])}   NIFTYBEES {pct(rv['niftybees_return'])}")
+        return 0
+    return 1
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="engine.cli", description="ScalpAI v2 engine")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -1843,6 +2010,18 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--force", action="store_true", help="run even when the market is shut")
     cp.add_argument("--book", help="journal file (default engine/var/cross/<date>.json)")
     cp.set_defaults(fn=cmd_cross_paper)
+
+    po = sub.add_parser("positional", help="monthly stock momentum and ETF rotation: backtest, plan, review")
+    po.add_argument("action", choices=["backtest", "plan", "review"])
+    po.add_argument("--what", default="all", choices=["all", "allocation", "momentum", "rotation", "sectors"],
+                    help="which strategy to backtest")
+    po.add_argument("--start", default="2008-01-01")
+    po.add_argument("--cash", type=float, default=0.0,
+                    help="new rupees to invest; placed by buying only, never selling")
+    po.add_argument("--holdings", help='JSON {"NIFTYBEES": units, ...} of what you hold now')
+    po.add_argument("--save", action="store_true", help="record the plan in the forward book")
+    po.add_argument("--refresh", action="store_true", help="re-download prices from Yahoo")
+    po.set_defaults(fn=cmd_positional)
 
     fa = sub.add_parser("fyers-auth", help="daily Fyers login (tokens expire each day)")
     fa.add_argument("--auth-code", help="the code from the redirect URL")

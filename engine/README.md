@@ -90,13 +90,14 @@ engine/
 ├── research/      hypothesis tests with multiple-testing correction
 ├── ml/            signal features and the walk-forward-validated filter
 ├── live/          paper trading: live ticks, strike selection, the book
+├── positional/    monthly ETF allocation, plus momentum and rotation research
 ├── tests/         the suite, much of it parity against the live JavaScript
 └── cli.py
 ```
 
 Commands: `status`, `probe`, `sync`, `inventory`, `serve`, `backtest`, `ab`,
 `strategies`, `sweep`, `smc`, `vwap-cross`, `ml`, `costs`, `option-pnl`,
-`regime`, `research`, `train`, `paper`, `cross-paper`, `fyers-auth`.
+`regime`, `research`, `train`, `paper`, `cross-paper`, `positional`, `fyers-auth`.
 `python -m engine.cli <command> --help` lists each one's options.
 
 ### On the port
@@ -1438,7 +1439,129 @@ or `replay.py` imports it, nothing in `app/lib/suggestion.js`, `signals.js` or
 
 ---
 
+## Positional strategies
+
+```bash
+.venv/bin/python -m engine.cli positional backtest            # everything below
+.venv/bin/python -m engine.cli positional plan --cash 200000  # a first purchase
+.venv/bin/python -m engine.cli positional plan --holdings my.json --cash 20000 --save
+.venv/bin/python -m engine.cli positional review              # the forward record
+```
+
+The scalp loses to costs (see [the re-measured filter](#the-filter-after-the-look-ahead-fix)).
+This section asks a different question. Are there slower strategies where
+costs stop mattering, and does any of them beat simply holding NIFTY?
+Measured 21 Dec 2026 on daily Yahoo closes, adjusted for splits and
+dividends, with delivery costs from `positional/costs.py`. Those are STT,
+stamp, exchange fees and an assumed slippage: 0.42% round trip on stocks and
+0.18% on ETFs.
+
+Yahoo's adjusted NSE series contain two kinds of error. Unit splits are
+sometimes applied a few sessions late; NIFTYBEES, GOLDBEES and BANKBEES all
+fall 90% and recover in Dec 2019. There are also single bad prints.
+`data.clean` repairs both, and the tests check that it leaves a real crash
+alone. Without the repair, NIFTYBEES shows a 90% drawdown.
+
+The simulator decides on a month's last close and fills at the next session's
+close. It charges costs on the turnover, pays 6.5% on cash, and lets weights
+drift between rebalances. A test checks that appending future prices cannot
+change a past decision.
+
+### What survived: a diversified ETF allocation
+
+Equal weights in NIFTYBEES, JUNIORBEES, GOLDBEES and MON100 (NASDAQ 100 in
+rupees). Trade only when a weight drifts more than 5 points from 25%.
+
+| From Jun 2012 | CAGR | Sharpe | Max drawdown |
+|---|---|---|---|
+| Allocation, 5% band | **+16.6%** | 0.85 | **−24.0%** |
+| ...first half, 2012–2018 | +12.8% | 0.65 | −12.2% |
+| ...second half, 2019– | +19.8% | 1.00 | −24.0% |
+| Hold NIFTYBEES | +12.7% | 0.46 | −36.3% |
+
+It beats NIFTY in both halves, with about two thirds of its volatility. The
+band was not tuned. At 0%, 5% and 10% the CAGR is 16.2%, 16.6% and 16.0%. No
+parameter here was chosen by looking at the result. There is no signal at
+all, only the bet that these four assets do not all fall together.
+
+That bet is also its weakness. 2012–2026 was a good stretch for gold, for US
+tech, and for holding dollars against the rupee. A decade in which all three
+reverse would make this lag NIFTY. The return is diversification, not alpha.
+Two practical points come with it:
+
+* **MON100's premium.** When fund houses hit the RBI's overseas limit, the
+  ETF can trade well above its NAV. Check the iNAV before buying. Above about
+  a 2% premium, use a NASDAQ 100 fund-of-fund instead.
+* **Tax.** Each sale realises gains: 20% if held under a year, 12.5% over a
+  year above the exemption. `plan --cash` therefore rebalances by directing
+  new money to the underweight ETFs without selling. It sells only once the
+  band is breached.
+
+### Rejected: stock momentum, a survivorship mirage
+
+The NIFTY 200 momentum backtest, the top 20 by risk-adjusted 6- and 12-month
+return, looks spectacular. It shows +30.7% CAGR since 2008, and +37.8%
+walk-forward. That figure is not real. Yahoo only offers *today's* NIFTY 200
+members, and a stock is a member today because it went up. An equal-weight
+basket of the same list makes +22.4% against NIFTY's +7.4% price return.
+
+Real momentum ETFs on NSE's point-in-time NIFTY200 Momentum 30 index give a
+direct check:
+
+| Sep 2022 – Dec 2026, CAGR | |
+|---|---|
+| Real momentum ETF (point-in-time members) | **+11.5%** |
+| This backtest, top 30 (today's members) | +29.0% |
+| Equal weight, today's members | +24.2% |
+| NIFTYBEES | +10.2% |
+
+Most of the backtest's lead is survivorship. The real index beat NIFTY by
+about one point a year over this period, before a 20% STCG bill that an index
+fund's holder does not pay. The command prints this check every time it is
+run.
+
+The factor itself is not dead. NSE reports roughly 4 points a year over the
+NIFTY 200 since 2005, on point-in-time data. Someone who wants it should hold
+a NIFTY200 Momentum 30 index fund rather than replicate it by hand. The fund
+rebalances without passing STCG on to the holder.
+
+### Rejected: rotation
+
+* **ETF rotation.** Each month, hold the strongest of five ETFs if it beats
+  cash. The walk-forward result is +12.3% against +13.6% for holding
+  NIFTYBEES, so the static allocation beats it on every measure.
+* **Sector rotation.** Hold the top 1–3 of 14 NSE sector indices by
+  momentum. These are index levels, so there is no survivorship. The best
+  in-sample configuration only matches an equal-weight sector basket, and
+  the walk-forward pick makes +3.2% against +10.2%. Sector momentum in India
+  over 2012–2026 is noise that costs 1.2–2.3% a year to trade.
+
+### The filter after the look-ahead fix
+
+Re-running `engine.cli ml` (5 seeds) on the corrected replay reverses the
+"[Learned signal filter](#learned-signal-filter)" result:
+
+| Keep | Trades | Net pts/trade | Seeds positive |
+|---|---|---|---|
+| all | 4,336 | −3.93 | — |
+| top 50% | 2,560 | −3.66 ± 0.23 | 0/5 |
+| top 20% | 779 | −1.64 ± 0.68 | 0/5 |
+| top 10% | 242 | −0.23 ± 1.55 | 3/5 |
+
+The most recent fold is −5.4 to −6.3 net in every seed. The out-of-sample
+AUC rose to 0.58 but the scalp still does not clear costs. The saved
+`var/filter.txt` was fit on the old labels. `load_model` now flags any model
+without `replay_version` 2 as stale, and `paper` prints that warning at
+startup.
+
+---
+
 ## Status
+
+> **21 Dec 2026.** The scalp does not clear costs on the corrected replay, with
+> or without the filter. What does hold up is slower and simpler: the
+> diversified ETF allocation in [Positional strategies](#positional-strategies).
+> The rest of this section predates that and is kept as the record.
 
 Done: data layer, local archive, Fyers adapter, verified strategy port,
 backtest with costs, edge research across 19 years, a strategy-variant harness,

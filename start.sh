@@ -8,6 +8,7 @@
 #   ./start.sh fyers            # refresh Fyers token (daily)
 #   ./start.sh sync             # pull latest candles
 #   ./start.sh status           # market + token + data check
+#   ./start.sh invest           # monthly ETF allocation: drift and orders
 #   ./start.sh setup            # first-time install
 set -euo pipefail
 
@@ -22,7 +23,7 @@ run() {
 }
 
 case "$CMD" in
-  morning|paper|dashboard|fyers|sync|status|setup)
+  morning|paper|dashboard|fyers|sync|status|setup|invest)
     run "$CMD" "$@"
     ;;
   help|-h|--help|"")
@@ -46,6 +47,7 @@ case "$CMD" in
     ./start.sh sync --full      Pull full default archive set
 
     ./start.sh status           Market hours + token + data inventory
+    ./start.sh invest           ETF allocation: drift, orders (--cash N, --holdings f)
     ./start.sh setup            First-time Python + npm setup
 
 EOF

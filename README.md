@@ -65,6 +65,28 @@ realistic round-trip cost is subtracted, the net figure is what is left of it.
 The [engine README](engine/README.md#backtesting) covers costs, regimes, the
 learned filter and the option re-pricing in detail.
 
+### What does hold up
+
+Slower strategies, measured on daily data with delivery costs
+(`engine.cli positional backtest`, 21 Dec 2026):
+
+| From Jun 2012 | CAGR | Max drawdown |
+| --- | --- | --- |
+| Equal-weight NIFTYBEES / JUNIORBEES / GOLDBEES / MON100, 5% rebalance band | **+16.6%** | **−24.0%** |
+| Hold NIFTYBEES | +12.7% | −36.3% |
+
+It beat NIFTY in both halves of the sample. There is no signal in it, only
+diversification, and it depends on gold, US tech and the dollar not all
+reversing together. Stock momentum looked far better at +30% CAGR, but that
+was survivorship bias: a real NSE momentum ETF made +11.5% over the period
+the backtest claims +29%. Sector rotation did not pay either. Details and
+caveats are in the [engine README](engine/README.md#positional-strategies).
+`./start.sh invest --cash 25000` prints the orders that place new money
+without selling anything.
+
+Re-measured on the corrected replay, the scalp's learned filter loses money at
+every keep fraction. The saved filter predates the fix and is flagged stale.
+
 > **Note.** The engine README's figures were measured before a look-ahead fix
 > in `engine/backtest/replay.py`: the replay could resolve a trade on the very
 > bar that produced it. Fixing it moved this headline from a profit factor of
@@ -107,6 +129,7 @@ For Fyers data (minute bars back to 2017, option chains), see
 | `./start.sh morning --check` | The same checks, without starting the trading loop |
 | `./start.sh fyers` | Refresh the Fyers token |
 | `./start.sh status` | Market hours, token and archive inventory |
+| `./start.sh invest` | ETF allocation: drift against target, orders to place (`--cash N`, `--holdings file.json`) |
 | `./start.sh dashboard` | Dashboard in the background (`stop` / `logs` to manage it) |
 
 ### Tests
