@@ -52,13 +52,15 @@ on:
 
 | | NIFTY 5m, 19 Jul 2017 – 6 Aug 2026 (168,708 bars) |
 | --- | --- |
-| Signals resolved | 1,342 (40% hit target) |
-| Average win / loss | +77.3 / −46.7 index points |
-| Profit factor, before costs | **1.08** |
-| Net per trade, after a 6-point round trip | **−3.63 points** |
-| Max drawdown | 5,921 points |
+| Signals resolved | 1,344 (38% hit target) |
+| Average win / loss | +76.5 / −46.5 index points |
+| Profit factor, before costs | **1.02** |
+| Net per trade, after a 6-point round trip | **−5.45 points** |
+| Max drawdown | 8,117 points |
 
-Measured 20 Nov 2026 with `engine.cli backtest --symbol NIFTY --interval 5m`.
+Measured 21 Dec 2026 with `engine.cli backtest --symbol NIFTY --interval 5m`, after
+a fix that grades a merged signal on the levels it was first issued with
+(it was profit factor 1.08 and −3.63 net before).
 
 A profit factor above 1 before costs means the signal has some edge. Once a
 realistic round-trip cost is subtracted, the net figure is what is left of it.
