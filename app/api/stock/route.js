@@ -1,25 +1,6 @@
 export const dynamic = 'force-dynamic';
 
-const istDay = (sec) =>
-  new Date(sec * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-
-/**
- * Yesterday's close, from the daily bars themselves.
- *
- * This route asks for five days of daily bars, and `meta.chartPreviousClose`
- * is the close *before the first of them* — so "today's change" used to be
- * the change over the whole week. The last bar dated before the quote's own
- * session day is the real previous close.
- */
-function previousSessionClose(result) {
-  const ts = result?.timestamp || [];
-  const closes = result?.indicators?.quote?.[0]?.close || [];
-  const today = istDay(result?.meta?.regularMarketTime ?? Date.now() / 1000);
-  for (let i = ts.length - 1; i >= 0; i--) {
-    if (closes[i] != null && istDay(ts[i]) < today) return closes[i];
-  }
-  return null;
-}
+import { previousSessionClose } from '../../lib/yahooServer';
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);

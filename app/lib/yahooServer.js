@@ -74,6 +74,23 @@ async function fetchQuoteSummary(yahooSymbol) {
   return null;
 }
 
+const istDay = (sec) => new Date(sec * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+/**
+ * The last close dated before the quote's own session. `meta.chartPreviousClose`
+ * is the close before the *first bar of the requested range* — a year ago on a
+ * `range=1y` request — so it cannot stand in for yesterday's close.
+ */
+export function previousSessionClose(result) {
+  const ts = result?.timestamp || [];
+  const closes = result?.indicators?.quote?.[0]?.close || [];
+  const today = istDay(result?.meta?.regularMarketTime ?? Date.now() / 1000);
+  for (let i = ts.length - 1; i >= 0; i--) {
+    if (closes[i] != null && istDay(ts[i]) < today) return closes[i];
+  }
+  return null;
+}
+
 export async function fetchYahooFundamentals(symbol) {
   const yahooSymbol = symbol.includes('.') || symbol.startsWith('^') ? symbol : `${symbol}.NS`;
 
@@ -96,7 +113,7 @@ export async function fetchYahooFundamentals(symbol) {
       exchange = meta.fullExchangeName || meta.exchangeName || null;
       keyStats = {
         price: meta.regularMarketPrice ?? null,
-        previousClose: meta.chartPreviousClose ?? meta.previousClose ?? null,
+        previousClose: previousSessionClose(result) ?? meta.previousClose ?? null,
         dayHigh: meta.regularMarketDayHigh ?? null,
         dayLow: meta.regularMarketDayLow ?? null,
         volume: meta.regularMarketVolume ?? null,
