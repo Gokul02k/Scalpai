@@ -37,6 +37,17 @@ export const NSE_HOLIDAYS = {
   ],
 };
 
+// Mirrors NSE_HOLIDAYS_PROVISIONAL in engine/data/timeutil.py: a year whose
+// circular is not out yet, fixed-date holidays only. Used for the open/closed
+// verdict, but `holidayCalendarKnown` stays false so the gap stays visible.
+export const NSE_HOLIDAYS_PROVISIONAL = {
+  2027: [
+    '2027-01-26', // Republic Day
+    '2027-03-26', // Good Friday
+    '2027-04-14', // Dr. Baba Saheb Ambedkar Jayanti
+  ],
+};
+
 const MARKET_OPEN = 9 * 60 + 15;
 const MARKET_CLOSE = 15 * 60 + 30;
 export const SQUARE_OFF = 15 * 60 + 20;
@@ -56,7 +67,8 @@ export function istDateKey(now = new Date()) {
 
 export function isTradingHoliday(now = new Date()) {
   const key = istDateKey(now);
-  return (NSE_HOLIDAYS[+key.slice(0, 4)] || []).includes(key);
+  const year = +key.slice(0, 4);
+  return (NSE_HOLIDAYS[year] || NSE_HOLIDAYS_PROVISIONAL[year] || []).includes(key);
 }
 
 export function holidayCalendarKnown(now = new Date()) {

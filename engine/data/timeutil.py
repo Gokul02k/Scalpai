@@ -2,6 +2,8 @@
 applied at display and market-hours boundaries."""
 from __future__ import annotations
 
+import logging
+
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -69,6 +71,22 @@ NSE_HOLIDAYS: dict[int, set[str]] = {
 }
 
 
+# A year whose circular is not out yet. Only the holidays that fall on a fixed
+# calendar date are listed; the lunar ones (Holi, Ram Navami, Id, Diwali...)
+# are unknown until NSE publishes. A provisional year does not raise, so the
+# engine keeps running into January, but it logs a warning and is reported as
+# not known. Move the year into NSE_HOLIDAYS once the circular is issued.
+NSE_HOLIDAYS_PROVISIONAL: dict[int, set[str]] = {
+    2027: {
+        "2027-01-26",  # Republic Day (NSE has already moved January expiries to the 25th)
+        "2027-03-26",  # Good Friday
+        "2027-04-14",  # Dr. Baba Saheb Ambedkar Jayanti
+    },
+}
+
+_warned_provisional: set[int] = set()
+
+
 class HolidayCalendarMissing(RuntimeError):
     """Raised rather than guessing. An unknown year must not silently be
     treated as holiday-free while real money is at stake."""
@@ -76,6 +94,13 @@ class HolidayCalendarMissing(RuntimeError):
 
 def is_trading_holiday(d: date, *, strict: bool = True) -> bool:
     year = d.year
+    if year not in NSE_HOLIDAYS and year in NSE_HOLIDAYS_PROVISIONAL:
+        if year not in _warned_provisional:
+            _warned_provisional.add(year)
+            logging.getLogger(__name__).warning(
+                "NSE holiday list for %d is provisional (fixed-date holidays only). "
+                "Add the full list from the NSE circular to engine/data/timeutil.py.", year)
+        return d.isoformat() in NSE_HOLIDAYS_PROVISIONAL[year]
     if year not in NSE_HOLIDAYS:
         if strict:
             raise HolidayCalendarMissing(

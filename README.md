@@ -5,7 +5,7 @@
 # ScalpAI
 
 <p>
-  <img src="https://img.shields.io/badge/Next.js-14-00E676?style=for-the-badge&logo=nextdotjs&logoColor=white&labelColor=040810" alt="Next.js 14" />
+  <img src="https://img.shields.io/badge/Next.js-16-00E676?style=for-the-badge&logo=nextdotjs&logoColor=white&labelColor=040810" alt="Next.js 16" />
   <img src="https://img.shields.io/badge/Python-3.13-4C8DFF?style=for-the-badge&logo=python&logoColor=white&labelColor=040810" alt="Python 3.13" />
   <img src="https://img.shields.io/badge/AI%20Assistant-enabled-8B5CF6?style=for-the-badge&labelColor=040810" alt="AI assistant" />
   <img src="https://img.shields.io/badge/Fyers%20%2B%20Yahoo-data-E3A008?style=for-the-badge&labelColor=040810" alt="Fyers and Yahoo data" />

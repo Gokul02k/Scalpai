@@ -33,6 +33,7 @@ CASES = [
     ("closing bell", "2026-08-17 15:30"),
     ("after hours", "2026-08-17 18:00"),
     ("unknown year", "2027-01-04 11:00"),
+    ("provisional republic day", "2027-01-26 11:00"),
 ]
 
 
@@ -111,3 +112,14 @@ def test_holiday_list_matches_the_archive():
                 wrong.append(key)
         d += timedelta(days=1)
     assert not wrong, f"holiday list disagrees with archived sessions on {wrong}"
+
+
+def test_provisional_years_match_and_stay_unknown():
+    from engine.data.timeutil import NSE_HOLIDAYS_PROVISIONAL, is_trading_holiday
+
+    for year, days in NSE_HOLIDAYS_PROVISIONAL.items():
+        assert year not in NSE_HOLIDAYS
+        for d in days:
+            assert is_trading_holiday(datetime.strptime(d, "%Y-%m-%d").date())
+            assert call_js("marketHours", "isTradingHoliday", _ms(f"{d} 11:00")) is True, d
+        assert call_js("marketHours", "holidayCalendarKnown", _ms(f"{year}-06-01 11:00")) is False
