@@ -304,3 +304,26 @@ def test_flag_removes_the_opening_range_factor(one_signal):
     }
     assert "Opening range" not in names
     assert "VWAP" in names  # the other session factor is untouched
+
+
+def test_a_filter_from_before_the_lookahead_fix_is_flagged_stale(tmp_path):
+    import json
+
+    import lightgbm as lgb
+    import numpy as np
+
+    from engine.ml.model import FEATURE_NAMES, load_model, save_model
+
+    X = np.random.default_rng(0).normal(size=(60, len(FEATURE_NAMES)))
+    y = (X[:, 0] > 0).astype(int)
+    booster = lgb.train({"objective": "binary", "verbose": -1, "min_data_in_leaf": 5},
+                        lgb.Dataset(X, y), num_boost_round=2)
+    path = tmp_path / "filter.txt"
+    save_model(booster, path, {"threshold": 0.5})
+    assert "stale" not in load_model(path)[1]
+
+    meta_path = path.with_suffix(".meta.json")
+    meta = json.loads(meta_path.read_text())
+    del meta["replay_version"]
+    meta_path.write_text(json.dumps(meta))
+    assert "look-ahead" in load_model(path)[1]["stale"]

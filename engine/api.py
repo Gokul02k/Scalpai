@@ -235,6 +235,8 @@ class Engine:
         try:
             model, meta = load_model(path)
             threshold = meta.get("threshold")
+            if meta.get("stale"):
+                log.warning("%s", meta["stale"])
         except FileNotFoundError:
             log.warning("no fitted filter at %s — serving unfiltered calls. "
                         "Train one with: python -m engine.cli train", path)

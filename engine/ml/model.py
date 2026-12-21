@@ -504,6 +504,13 @@ def enrich_with_vix(samples: Sequence[Sample], vix) -> int:
     return matched
 
 
+#: Bumped when the replay that produces training labels changes meaning. 2 is
+#: the 20 Nov 2026 look-ahead fix: before it, a trade could be graded on the
+#: bar that produced it, so a model trained on version-1 labels learned from
+#: outcomes it could not have known.
+REPLAY_VERSION = 2
+
+
 def save_model(model, path: Path, meta: dict | None = None) -> None:
     """Persist a fitted booster plus the context needed to trust it later.
 
@@ -514,7 +521,8 @@ def save_model(model, path: Path, meta: dict | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     model.save_model(str(path))
     path.with_suffix(".meta.json").write_text(
-        json.dumps({"features": list(FEATURE_NAMES), **(meta or {})}, indent=1)
+        json.dumps({"features": list(FEATURE_NAMES), "replay_version": REPLAY_VERSION,
+                    **(meta or {})}, indent=1)
     )
 
 
@@ -534,6 +542,13 @@ def load_model(path: Path):
         raise ValueError(
             f"{path.name} was fit on {len(trained_on)} features that no longer "
             f"match the current {len(FEATURE_NAMES)}. Retrain: engine.cli train"
+        )
+    if meta.get("replay_version", 1) < REPLAY_VERSION:
+        meta["stale"] = (
+            f"{path.name} was trained on labels from before the replay look-ahead "
+            "fix (20 Nov 2026). Re-measured on the fixed replay, the filter loses "
+            "money at every keep fraction. Retrain with `engine.cli ml` then "
+            "`engine.cli train`, and only trust it if `ml` shows a positive net."
         )
     return lgb.Booster(model_file=str(path)), meta
 
