@@ -51,6 +51,7 @@ import { getMarketStatus } from "./lib/marketHours";
 import { THEMES, cardStyle, glassStyle } from "./lib/themes";
 import { GEMINI_CHAT_MODELS, DEFAULT_GEMINI_MODEL } from "./lib/geminiModels";
 import { GROQ_CHAT_MODELS } from "./lib/groqModels";
+import AgentsPanel from "./AgentsPanel";
 
 const INSTRUMENTS = {
   "NIFTY":  { base: 25000, vol: 0.0012, lot: 50 },
@@ -4608,6 +4609,8 @@ Tabs: ${CHAT_TABS.join("|")}`;
         S={S}
       />
 
+      <div style={{ color: C.muted, fontSize: 11, fontWeight: 800, textTransform: "uppercase", margin: "16px 2px 8px" }}>AI agents</div>
+      <AgentsPanel C={C} S={S} />
       <div style={{ color: C.muted, fontSize: 11, fontWeight: 800, textTransform: "uppercase", margin: "16px 2px 8px" }}>One-day options</div>
       <DayOptionsCard C={C} S={S} />
       <div style={{ color: C.muted, fontSize: 11, fontWeight: 800, textTransform: "uppercase", margin: "16px 2px 8px" }}>Your stocks · strongest first</div>

@@ -145,6 +145,7 @@ For Fyers data (minute bars back to 2017, option chains), see
 | `./start.sh status` | Market hours, token and archive inventory |
 | `./start.sh invest` | ETF allocation: drift against target, orders to place (`--cash N`, `--holdings file.json`) |
 | `./start.sh dashboard` | Dashboard in the background (`stop` / `logs` to manage it) |
+| `./start.sh agents` | AI agents server for the **Start agents** button on Home |
 
 ### Tests
 
@@ -204,6 +205,38 @@ graded while it is off. If the switch can't be read, no message is sent.
 The dashboard installs as a PWA over HTTPS. In Chrome, use *Install app*. On
 iPhone, use *Share → Add to Home Screen*. Plain HTTP on a LAN address can't
 install, because browsers require a secure origin for service workers.
+
+## AI agents
+
+The **AI agents** card on Home runs three AI roles on each newly closed bar of
+NIFTY, BANK NIFTY or SENSEX: one argues for buying, one for selling, and a
+judge answers BUY, SELL or WAIT with entry, stop and target. They read raw
+bars and plain indicators, not the dashboard's strategy vote, plus any
+strategies you type into the card.
+
+The agents run in their own local server, so start that first:
+
+```bash
+./start.sh agents            # then press Start agents on Home
+```
+
+If it is not running, the card says so and shows that command.
+
+- **Keys.** It uses the Gemini or Groq key saved in Settings → Assistant, or
+  `GEMINI_API_KEY` / `GROQ_API_KEY` from `.env.local`. Gemini is tried first.
+- **Cost.** One round is three AI calls: 36 an hour on 5-minute bars, 180 an
+  hour on 1-minute bars.
+- **What stops it.** Stop agents, the round limit (60 by default), three
+  provider failures in a row, or the market closing. With the market closed it
+  analyses the last bar once and stops.
+- **What counts as a signal.** A BUY or SELL is shown only when the judge's
+  confidence clears your bar, the entry is at the live price, the stop and
+  target are on the right sides, and reward is at least 1.5 times risk.
+  Anything else is shown as WAIT with the reason.
+- **Not measured.** Nothing here is backtested, and a model's answers cannot
+  be replayed over history honestly. Every answer is appended to
+  `engine/var/agents/verdicts.jsonl` so the hit rate can be checked later.
+  It places no orders.
 
 ## Assistant
 

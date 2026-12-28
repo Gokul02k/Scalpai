@@ -9,6 +9,7 @@
 #   ./start.sh sync             # pull latest candles
 #   ./start.sh status           # market + token + data check
 #   ./start.sh invest           # monthly ETF allocation: drift and orders
+#   ./start.sh agents           # AI agents server for the dashboard's Start button
 #   ./start.sh setup            # first-time install
 set -euo pipefail
 
@@ -19,11 +20,13 @@ shift || true
 run() {
   local script="$ROOT/scripts/$1.sh"
   [[ -x "$script" ]] || { echo "Unknown command: $1" >&2; exit 1; }
+  # Drop the command name: the scripts read their own flags from $1.
+  shift
   exec "$script" "$@"
 }
 
 case "$CMD" in
-  morning|paper|dashboard|fyers|sync|status|setup|invest)
+  morning|paper|dashboard|fyers|sync|status|setup|invest|agents)
     run "$CMD" "$@"
     ;;
   help|-h|--help|"")
@@ -48,6 +51,7 @@ case "$CMD" in
 
     ./start.sh status           Market hours + token + data inventory
     ./start.sh invest           ETF allocation: drift, orders (--cash N, --holdings f)
+    ./start.sh agents           AI agents server (then press Start on the Home tab)
     ./start.sh setup            First-time Python + npm setup
 
 EOF

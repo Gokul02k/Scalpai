@@ -1514,6 +1514,14 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def cmd_agents(args) -> int:
+    """Run the AI agents server the dashboard's Start button talks to."""
+    from .agents.server import serve
+
+    serve(host=args.host, port=args.port, source=args.source, live=not args.no_live)
+    return 0
+
+
 def _session_status(*, wait_for_open: bool = True) -> dict:
     """Market status for a trading loop, waiting through the pre-open.
 
@@ -1885,6 +1893,16 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--bars", type=int, default=375,
                     help="bars per response; 375 is one 5-minute session")
     sv.set_defaults(fn=cmd_serve)
+
+    ag = sub.add_parser("agents", help="AI agents server: buy case, sell case and a judge")
+    ag.add_argument("--host", default="127.0.0.1",
+                    help="localhost by default; there is no login")
+    ag.add_argument("--port", type=int, default=8788)
+    ag.add_argument("--source", default="fyers",
+                    help="provider used to top the archive up during market hours")
+    ag.add_argument("--no-live", action="store_true",
+                    help="read the archive as-is, without calling the provider")
+    ag.set_defaults(fn=cmd_agents)
 
     bt = sub.add_parser("backtest", help="replay the live decision path over archived candles")
     bt.add_argument("--symbol", default="NIFTY")
