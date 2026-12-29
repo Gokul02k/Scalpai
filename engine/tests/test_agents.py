@@ -251,6 +251,19 @@ def test_repeated_provider_failures_stop_the_loop(tmp_path):
     assert s["rounds"] == 0 and s["lastError"]
 
 
+def test_an_unexpected_error_ends_the_run_instead_of_hanging(tmp_path):
+    class Broken(FakeChain):
+        def complete(self, system, prompt, as_json=False):
+            raise RuntimeError("something new")
+
+    runner = make(FakeMarket(), tmp_path)
+    runner.start(RunConfig(), Broken())
+    runner.join(5)
+    s = runner.state()
+    assert not s["running"] and "unexpected error (RuntimeError: something new)" in s["status"]
+    assert s["lastError"] == "RuntimeError: something new"
+
+
 def test_too_little_history_stops_with_the_fix(tmp_path):
     runner = make(FakeMarket(n=10), tmp_path)
     runner.start(RunConfig(), FakeChain())
@@ -403,12 +416,42 @@ def test_connection_failure_is_reported_plainly():
         Claude(fake_client(FakeMessages(error=error))).complete("s", "p")
 
 
+def test_missing_credentials_are_refused_at_start_with_the_fix(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", "/nonexistent")
+    monkeypatch.setenv("HOME", "/nonexistent")
+    monkeypatch.setattr(llm, "load_env", lambda: {})
+    with pytest.raises(LLMError, match="ANTHROPIC_API_KEY=<your key> to .env.local"):
+        llm.claude_from_env()
+
+
+def test_a_key_that_is_not_an_anthropic_key_is_refused_at_start(monkeypatch):
+    monkeypatch.setattr(llm, "load_env", lambda: {})
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "0123456789abcdef0123456789abcdef")
+    with pytest.raises(LLMError, match="not a Claude API key"):
+        llm.claude_from_env()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-example")
+    assert llm.claude_from_env().judge_model
+
+
+def test_the_sdk_auth_type_error_becomes_the_same_message():
+    error = TypeError("Could not resolve authentication method. Expected one of api_key...")
+    with pytest.raises(LLMError, match="No Claude API key found"):
+        Claude(fake_client(FakeMessages(error=error))).complete("s", "p")
+    with pytest.raises(TypeError, match="unrelated"):
+        Claude(fake_client(FakeMessages(error=TypeError("unrelated")))).complete("s", "p")
+
+
 def test_empty_key_in_env_file_does_not_shadow_a_login(monkeypatch):
     built = {}
 
     def make(**kwargs):
         built.update(kwargs, key=__import__("os").environ.get("ANTHROPIC_API_KEY"))
-        return fake_client(FakeMessages(response()))
+        client = fake_client(FakeMessages(response()))
+        client.api_key, client.auth_token, client.credentials = None, None, object()
+        return client
 
     monkeypatch.setattr(llm.anthropic, "Anthropic", make)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "  ")

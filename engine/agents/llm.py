@@ -39,6 +39,14 @@ VERDICT_SCHEMA = {
 }
 
 
+#: Shown on the dashboard, so it says what to do rather than what failed.
+NO_CREDENTIALS = (
+    "No Claude API key found. Add ANTHROPIC_API_KEY=<your key> to .env.local "
+    "(create a key at https://platform.claude.com), or run `ant auth login`. "
+    "Then restart ./start.sh agents."
+)
+
+
 class LLMError(Exception):
     pass
 
@@ -104,6 +112,12 @@ class Claude:
             raise LLMError(f"Claude API error {e.status_code}: {str(e.message)[:200]}") from e
         except anthropic.APIConnectionError as e:
             raise LLMError("Could not reach the Claude API.") from e
+        except TypeError as e:
+            # The SDK builds a client without credentials happily and raises a
+            # bare TypeError on the first request instead.
+            if "authentication method" in str(e):
+                raise LLMError(NO_CREDENTIALS) from e
+            raise
 
         if response.stop_reason == "refusal":
             raise LLMError("Claude declined to answer this request.")
@@ -125,10 +139,22 @@ def claude_from_env() -> Claude:
     try:
         client = anthropic.Anthropic(timeout=TIMEOUT_SECONDS, max_retries=1)
     except anthropic.AnthropicError as e:
+        raise LLMError(NO_CREDENTIALS) from e
+    # Constructing never fails for a missing key, so check here: Start should
+    # refuse with what to do, not begin a loop whose every call will fail.
+    if not (client.api_key or client.auth_token or client.credentials):
+        raise LLMError(NO_CREDENTIALS)
+    # Keys issued by Anthropic start with "sk-ant-". Anything else sent to
+    # Anthropic's own endpoint is rejected on every call, so say so at Start
+    # instead of after three failed rounds. A custom ANTHROPIC_BASE_URL is a
+    # gateway with its own key format, and is left alone.
+    if (client.api_key and not client.api_key.startswith("sk-ant-")
+            and not os.environ.get("ANTHROPIC_BASE_URL")):
         raise LLMError(
-            "No Claude credentials found. Set ANTHROPIC_API_KEY in .env.local, "
-            "or run `ant auth login`, then restart ./start.sh agents."
-        ) from e
+            "The ANTHROPIC_API_KEY in .env.local is not a Claude API key: those "
+            "start with sk-ant-. Create one at https://platform.claude.com, "
+            "replace the value, then restart ./start.sh agents."
+        )
     model = os.environ.get("AGENTS_MODEL") or DEFAULT_MODEL
     return Claude(
         client,

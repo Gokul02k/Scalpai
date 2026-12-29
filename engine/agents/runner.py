@@ -207,6 +207,14 @@ class AgentRunner:
                                            f"times in a row ({e}).")
                         return
                     self._set(stop, status="Claude did not answer; retrying shortly.")
+                except Exception as e:
+                    # Anything unforeseen must end the run visibly. Left to
+                    # escape, it would kill this thread and leave the dashboard
+                    # showing "running" for a loop that no longer exists.
+                    log.exception("agents round failed")
+                    self._set(stop, lastError=f"{type(e).__name__}: {e}")
+                    self._finish(stop, f"Stopped: unexpected error ({type(e).__name__}: {e}).")
+                    return
                 else:
                     last_bar = view.bars[-1]["ts"]
                     rounds += 1
