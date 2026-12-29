@@ -20,6 +20,11 @@ pandas~=3.0.5
 numpy~=2.5.2
 requests~=2.34
 
+# ── AI agents ──────────────────────────────────────────────────────────────
+# Anthropic's official SDK, for `engine.agents`: the buy case, the sell case
+# and the judge are Claude calls. Nothing else in the engine imports it.
+anthropic~=2.25
+
 # ── Machine learning ───────────────────────────────────────────────────────
 # CPU-only by design; no GPU needed. LightGBM replaces the hand-tuned
 # confidence formula in suggestion.js with a probability calibrated on actual

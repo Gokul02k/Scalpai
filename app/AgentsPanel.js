@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { loadAiKeys } from "./lib/aiKeys";
 import { loadAdminToken, adminHeaders } from "./lib/adminToken";
 import {
   AGENT_SYMBOLS, AGENT_INTERVALS, DEFAULT_AGENT_SETTINGS,
@@ -68,7 +67,7 @@ export default function AgentsPanel({ C, S }) {
         method: "POST",
         headers: { "Content-Type": "application/json", ...adminHeaders(loadAdminToken()) },
         body: JSON.stringify(action === "start"
-          ? { action, settings: cleanAgentSettings(settings), keys: loadAiKeys() }
+          ? { action, settings: cleanAgentSettings(settings) }
           : { action }),
       });
       const body = await res.json();
@@ -162,7 +161,7 @@ export default function AgentsPanel({ C, S }) {
             <textarea aria-label="Your strategies" rows={3} maxLength={2000} value={settings.strategies} onChange={(e) => update({ strategies: e.target.value })} placeholder="e.g. Buy pullbacks to EMA21 in an uptrend. Fade a gap that fails in the first 30 minutes." style={{ ...field, resize: "vertical" }} />
           </div>
           <div style={{ color: C.muted, fontSize: 11, marginTop: 8, lineHeight: 1.5 }}>
-            One round per closed {settings.interval} bar: about {pace.roundsPerHour} rounds and {pace.callsPerHour} AI calls an hour, on your Gemini or Groq key.
+            One round per closed {settings.interval} bar: about {pace.roundsPerHour} rounds and {pace.callsPerHour} Claude calls an hour, billed to your Claude API key.
           </div>
         </div>
       )}
@@ -170,11 +169,11 @@ export default function AgentsPanel({ C, S }) {
       {reachable && state.status && (
         <div style={{ color: C.muted, fontSize: 12, marginTop: 10, lineHeight: 1.5 }}>
           {state.status}
-          {state.rounds > 0 && ` Round ${state.rounds}${state.config ? ` of ${state.config.maxRounds}` : ""} · ${state.calls} AI calls · ${(state.tokensIn + state.tokensOut).toLocaleString("en-IN")} tokens.`}
+          {state.rounds > 0 && ` Round ${state.rounds}${state.config ? ` of ${state.config.maxRounds}` : ""} · ${state.calls} Claude calls · ${(state.tokensIn + state.tokensOut).toLocaleString("en-IN")} tokens.`}
         </div>
       )}
       {reachable && state.lastError && (
-        <div style={{ color: C.red, fontSize: 11, marginTop: 6 }}>Last AI error: {state.lastError}</div>
+        <div style={{ color: C.red, fontSize: 11, marginTop: 6 }}>Last Claude error: {state.lastError}</div>
       )}
 
       {reachable && latest && (
@@ -200,7 +199,7 @@ export default function AgentsPanel({ C, S }) {
               <div style={{ color: C.muted, fontSize: 12, marginTop: 6, lineHeight: 1.55, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{text}</div>
             </details>
           ))}
-          <div style={{ color: C.muted, fontSize: 10, marginTop: 8 }}>Answered by {latest.provider} · {latest.model}</div>
+          <div style={{ color: C.muted, fontSize: 10, marginTop: 8 }}>Answered by {latest.model}</div>
         </div>
       )}
 
@@ -223,7 +222,7 @@ export default function AgentsPanel({ C, S }) {
       )}
 
       <div style={{ color: C.muted, fontSize: 10, marginTop: 10, lineHeight: 1.5 }}>
-        Three AI roles per round: one argues for buying, one for selling, a judge decides. They read raw bars and plain indicators, not this app&apos;s strategy vote.
+        Three Claude roles per round, run on this computer: one argues for buying, one for selling, a judge decides. They read raw bars and plain indicators, not this app&apos;s strategy vote.
         This is an opinion, not advice, and it has not been backtested. Nothing is ordered for you. Every answer is saved to engine/var/agents/verdicts.jsonl so it can be checked later.
       </div>
     </div>

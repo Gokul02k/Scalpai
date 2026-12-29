@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from ..api import ApiConfig, ApiError, Engine
-from .llm import LLMError, chain_from_keys
+from .llm import LLMError, claude_from_env
 from .runner import AgentRunner, AlreadyRunning, MarketView, RunConfig
 
 log = logging.getLogger(__name__)
@@ -99,8 +99,7 @@ def make_handler(runner: AgentRunner) -> type[BaseHTTPRequestHandler]:
             elif path == "/start":
                 try:
                     config = RunConfig.from_request(body)
-                    keys = body.get("keys") if isinstance(body.get("keys"), dict) else None
-                    runner.start(config, chain_from_keys(keys))
+                    runner.start(config, claude_from_env())
                 except ValueError as e:
                     self._send({"error": str(e)}, 400)
                 except LLMError as e:
@@ -126,6 +125,7 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
 
     print(f"\n  agents server on http://{host}:{port}")
     print(f"  data      {source}  (live top-up {'on' if live else 'off'})")
+    print("  model     Claude API (ANTHROPIC_API_KEY or `ant auth login`)")
     print("  Idle until you press Start in the dashboard.")
     if host not in ("127.0.0.1", "localhost"):
         print("\n  WARNING: bound beyond localhost with no login. Anyone who can")

@@ -27,7 +27,8 @@ def _advocate(side: str, direction: str) -> str:
         f"honest case that the index {direction} over the next 15 to 60 minutes. "
         "Use only numbers from the snapshot; never invent data, news or volume. "
         "Name the price level that would prove you wrong. If the case is weak, "
-        "say so. Under 130 words. End with a line 'Strength: N/10'."
+        "say so. Plain text, no markdown. Under 130 words. End with a line "
+        "'Strength: N/10'."
     )
 
 

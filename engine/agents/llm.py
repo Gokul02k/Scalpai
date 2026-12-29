@@ -1,25 +1,42 @@
-"""Model providers for the agents: Gemini first, Groq as the fallback.
+"""The model behind the agents: Claude, through Anthropic's official SDK.
 
-The same two providers, endpoints and default models as the dashboard's
-`app/lib/gemini.js` and `app/lib/groq.js`, reached with `requests` so the
-engine gains no new dependency. Keys come from the request that started the
-agents, or from `.env.local`.
+The agents themselves run here, on this machine: this module only sends each
+role's prompt to the Claude API and reads the answer back. Credentials are
+resolved by the SDK, so either `ANTHROPIC_API_KEY` (in the environment or
+`.env.local`) or an `ant auth login` profile works, and no key ever passes
+through the dashboard.
 """
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Callable
 
-import requests
+import anthropic
 
 from ..config import load_env
 
-GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
-GROQ_API = "https://api.groq.com/openai/v1"
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-TIMEOUT_SECONDS = 45
+DEFAULT_MODEL = "claude-opus-5-5"
+#: Refused requests are retried on another Claude model by the API itself.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+TIMEOUT_SECONDS = 90.0
+#: Thinking counts towards this, so it is generous; replies are short.
+MAX_TOKENS = 8000
+
+#: The judge must answer in exactly this shape. `parse_verdict` still checks
+#: the values, because a well-formed answer can hold unsound levels.
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["BUY", "SELL", "WAIT"]},
+        "confidence": {"type": "integer"},
+        "entry": {"type": ["number", "null"]},
+        "stop": {"type": ["number", "null"]},
+        "target": {"type": ["number", "null"]},
+        "reason": {"type": "string"},
+    },
+    "required": ["action", "confidence", "entry", "stop", "target", "reason"],
+    "additionalProperties": False,
+}
 
 
 class LLMError(Exception):
@@ -35,130 +52,86 @@ class Reply:
     tokens_out: int = 0
 
 
-def _placeholder(key: str | None) -> bool:
-    k = (key or "").strip()
-    return not k or (k.lower().startswith("your_") and k.lower().endswith("_here"))
+class Claude:
+    """One Claude client shared by the three roles.
 
+    The two analysts and the judge may use different models and effort: the
+    analysts do a narrow job, the judge is where the reasoning matters.
+    """
 
-def _post(url: str, headers: dict, body: dict) -> dict:
-    try:
-        res = requests.post(url, headers=headers, json=body, timeout=TIMEOUT_SECONDS)
-    except requests.RequestException as e:
-        raise LLMError(f"network error: {type(e).__name__}") from e
-    try:
-        data = res.json()
-    except ValueError:
-        data = {}
-    if not res.ok:
-        err = data.get("error")
-        msg = err.get("message") if isinstance(err, dict) else err
-        raise LLMError(str(msg or f"HTTP {res.status_code}")[:300])
-    return data
-
-
-def gemini_complete(key: str, model: str, system: str, prompt: str,
-                    max_tokens: int, as_json: bool = False) -> Reply:
-    config: dict = {"temperature": 0.3, "maxOutputTokens": max_tokens}
-    if as_json:
-        config["responseMimeType"] = "application/json"
-    data = _post(
-        f"{GEMINI_API}/models/{model}:generateContent",
-        {"Content-Type": "application/json", "x-goog-api-key": key},
-        {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "systemInstruction": {"parts": [{"text": system}]},
-            "generationConfig": config,
-        },
-    )
-    cand = (data.get("candidates") or [{}])[0]
-    parts = (cand.get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts).strip()
-    if not text:
-        raise LLMError(f"Gemini returned no text ({cand.get('finishReason', 'empty')})")
-    usage = data.get("usageMetadata") or {}
-    out = (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)
-    return Reply(text, "gemini", model, usage.get("promptTokenCount") or 0, out)
-
-
-def groq_complete(key: str, model: str, system: str, prompt: str,
-                  max_tokens: int, as_json: bool = False) -> Reply:
-    body: dict = {
-        "model": model,
-        "temperature": 0.3,
-        "max_tokens": max_tokens,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
-        ],
-    }
-    if as_json:
-        body["response_format"] = {"type": "json_object"}
-    data = _post(
-        f"{GROQ_API}/chat/completions",
-        {"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-        body,
-    )
-    choice = (data.get("choices") or [{}])[0]
-    text = ((choice.get("message") or {}).get("content") or "").strip()
-    if not text:
-        raise LLMError("Groq returned no text")
-    usage = data.get("usage") or {}
-    return Reply(text, "groq", model, usage.get("prompt_tokens") or 0,
-                 usage.get("completion_tokens") or 0)
-
-
-Complete = Callable[[str, str, int, bool], Reply]
-
-
-class Chain:
-    """Tries each provider in order and returns the first answer."""
-
-    def __init__(self, providers: list[tuple[str, Complete]]) -> None:
-        self.providers = providers
+    def __init__(self, client, advocate_model: str = DEFAULT_MODEL,
+                 judge_model: str = DEFAULT_MODEL,
+                 advocate_effort: str = "low", judge_effort: str = "medium") -> None:
+        self._client = client
+        self.advocate_model = advocate_model
+        self.judge_model = judge_model
+        self.advocate_effort = advocate_effort
+        self.judge_effort = judge_effort
 
     @property
     def names(self) -> list[str]:
-        return [name for name, _ in self.providers]
+        models = [self.advocate_model]
+        if self.judge_model != self.advocate_model:
+            models.append(self.judge_model)
+        return models
 
-    def complete(self, system: str, prompt: str, max_tokens: int = 1200,
-                 as_json: bool = False) -> Reply:
-        errors = []
-        for name, fn in self.providers:
-            try:
-                return fn(system, prompt, max_tokens, as_json)
-            except LLMError as e:
-                errors.append(f"{name}: {e}")
-        raise LLMError(" | ".join(errors) or "no AI provider is configured")
+    def complete(self, system: str, prompt: str, as_json: bool = False) -> Reply:
+        """Ask one role. `as_json` is the judge: its answer follows VERDICT_SCHEMA."""
+        model = self.judge_model if as_json else self.advocate_model
+        output: dict = {"effort": self.judge_effort if as_json else self.advocate_effort}
+        if as_json:
+            output["format"] = {"type": "json_schema", "schema": VERDICT_SCHEMA}
+        try:
+            response = self._client.beta.messages.create(
+                model=model,
+                max_tokens=MAX_TOKENS,
+                system=system,
+                messages=[{"role": "user", "content": prompt}],
+                output_config=output,
+                betas=[FALLBACK_BETA],
+                fallbacks="default",
+            )
+        except anthropic.AuthenticationError as e:
+            raise LLMError("Claude rejected the API key. Check ANTHROPIC_API_KEY, "
+                           "or run `ant auth login`.") from e
+        except anthropic.PermissionDeniedError as e:
+            raise LLMError(f"This Claude key may not use {model}.") from e
+        except anthropic.NotFoundError as e:
+            raise LLMError(f"Claude does not know the model {model!r}.") from e
+        except anthropic.RateLimitError as e:
+            raise LLMError("Claude rate limit reached.") from e
+        except anthropic.APIStatusError as e:
+            raise LLMError(f"Claude API error {e.status_code}: {str(e.message)[:200]}") from e
+        except anthropic.APIConnectionError as e:
+            raise LLMError("Could not reach the Claude API.") from e
+
+        if response.stop_reason == "refusal":
+            raise LLMError("Claude declined to answer this request.")
+        text = "".join(b.text for b in response.content if b.type == "text").strip()
+        if not text:
+            raise LLMError(f"Claude returned no text ({response.stop_reason}).")
+        usage = response.usage
+        return Reply(text, "claude", response.model or model,
+                     usage.input_tokens or 0, usage.output_tokens or 0)
 
 
-def chain_from_keys(keys: dict | None = None) -> Chain:
-    """Build the provider chain. A key sent with the start request wins over
-    the one in `.env.local`. Raises when neither provider has a key."""
+def claude_from_env() -> Claude:
+    """Build the client from this machine's credentials. Raises LLMError with
+    what to do when there are none."""
     load_env()
-    keys = keys or {}
-
-    def pick(name: str, *env_names: str) -> str | None:
-        supplied = keys.get(name)
-        if isinstance(supplied, str) and not _placeholder(supplied):
-            return supplied.strip()
-        for env in env_names:
-            value = os.environ.get(env)
-            if not _placeholder(value):
-                return value.strip()
-        return None
-
-    providers: list[tuple[str, Complete]] = []
-    gemini = pick("gemini", "GEMINI_API_KEY", "GOOGLE_API_KEY")
-    if gemini:
-        model = os.environ.get("AGENTS_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
-        providers.append(("gemini", lambda s, p, m, j: gemini_complete(gemini, model, s, p, m, j)))
-    groq = pick("groq", "GROQ_API_KEY")
-    if groq:
-        model = os.environ.get("AGENTS_GROQ_MODEL") or DEFAULT_GROQ_MODEL
-        providers.append(("groq", lambda s, p, m, j: groq_complete(groq, model, s, p, m, j)))
-    if not providers:
+    # An empty value in .env.local would shadow an `ant auth login` profile.
+    if not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+    try:
+        client = anthropic.Anthropic(timeout=TIMEOUT_SECONDS, max_retries=1)
+    except anthropic.AnthropicError as e:
         raise LLMError(
-            "No AI key found. Add a Gemini or Groq key in Settings → Assistant, "
-            "or set GEMINI_API_KEY or GROQ_API_KEY in .env.local."
-        )
-    return Chain(providers)
+            "No Claude credentials found. Set ANTHROPIC_API_KEY in .env.local, "
+            "or run `ant auth login`, then restart ./start.sh agents."
+        ) from e
+    model = os.environ.get("AGENTS_MODEL") or DEFAULT_MODEL
+    return Claude(
+        client,
+        advocate_model=os.environ.get("AGENTS_ADVOCATE_MODEL") or model,
+        judge_model=os.environ.get("AGENTS_JUDGE_MODEL") or model,
+    )

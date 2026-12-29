@@ -10,7 +10,8 @@
 
 const GUARD_HEADER = 'X-ScalpAI-Agents';
 const READ_TIMEOUT_MS = 2000;
-// Start validates keys and spawns a thread; it returns before any model call.
+// Start checks for Claude credentials and spawns a thread; it returns before
+// any model call.
 const WRITE_TIMEOUT_MS = 5000;
 
 /**
@@ -52,8 +53,8 @@ export function agentsState() {
   return call('/state', { timeoutMs: READ_TIMEOUT_MS });
 }
 
-export function agentsStart(settings, keys) {
-  return call('/start', { method: 'POST', body: { ...settings, keys }, timeoutMs: WRITE_TIMEOUT_MS });
+export function agentsStart(settings) {
+  return call('/start', { method: 'POST', body: settings, timeoutMs: WRITE_TIMEOUT_MS });
 }
 
 export function agentsStop() {
