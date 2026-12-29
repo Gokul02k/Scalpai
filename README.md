@@ -208,7 +208,7 @@ install, because browsers require a secure origin for service workers.
 
 ## AI agents
 
-The **AI agents** card on Home runs three AI roles on each newly closed bar of
+The **AI agents** card on Home runs three Claude roles on each newly closed bar of
 NIFTY, BANK NIFTY or SENSEX: one argues for buying, one for selling, and a
 judge answers BUY, SELL or WAIT with entry, stop and target. They read raw
 bars and plain indicators, not the dashboard's strategy vote, plus any
@@ -222,12 +222,15 @@ The agents run in their own local server, so start that first:
 
 If it is not running, the card says so and shows that command.
 
-- **Keys.** It uses the Gemini or Groq key saved in Settings → Assistant, or
-  `GEMINI_API_KEY` / `GROQ_API_KEY` from `.env.local`. Gemini is tried first.
-- **Cost.** One round is three AI calls: 36 an hour on 5-minute bars, 180 an
-  hour on 1-minute bars.
+- **Model.** The loop runs on your machine and each role is a Claude API
+  call, through Anthropic's SDK. Set `ANTHROPIC_API_KEY` in `.env.local`, or
+  run `ant auth login`. The dashboard's Gemini and Groq keys are not used. All
+  three roles default to `claude-opus-5-5`; `AGENTS_MODEL`,
+  `AGENTS_ADVOCATE_MODEL` and `AGENTS_JUDGE_MODEL` change that.
+- **Cost.** One round is three Claude calls: 36 an hour on 5-minute bars, 180
+  an hour on 1-minute bars.
 - **What stops it.** Stop agents, the round limit (60 by default), three
-  provider failures in a row, or the market closing. With the market closed it
+  Claude failures in a row, or the market closing. With the market closed it
   analyses the last bar once and stops.
 - **What counts as a signal.** A BUY or SELL is shown only when the judge's
   confidence clears your bar, the entry is at the live price, the stop and

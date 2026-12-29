@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import debate
-from .llm import Chain, LLMError
+from .llm import Claude, LLMError
 from ..data.timeutil import IST, from_epoch_ms
 from .snapshot import build_snapshot
 
@@ -111,7 +111,7 @@ class AgentRunner:
 
     # -- control ------------------------------------------------------------
 
-    def start(self, config: RunConfig, chain: Chain) -> None:
+    def start(self, config: RunConfig, chain: Claude) -> None:
         with self._lock:
             if self._state["running"]:
                 raise AlreadyRunning("the agents are already running")
@@ -162,7 +162,7 @@ class AgentRunner:
         self._set(stop, running=False, status=reason)
         stop.set()
 
-    def _loop(self, config: RunConfig, chain: Chain, stop: threading.Event) -> None:
+    def _loop(self, config: RunConfig, chain: Claude, stop: threading.Event) -> None:
         last_bar: int | None = None
         errors = 0
         rounds = 0
@@ -203,10 +203,10 @@ class AgentRunner:
                     errors += 1
                     self._set(stop, lastError=str(e))
                     if errors >= MAX_ERRORS_IN_A_ROW:
-                        self._finish(stop, f"Stopped: the AI provider failed {errors} "
+                        self._finish(stop, f"Stopped: Claude failed {errors} "
                                            f"times in a row ({e}).")
                         return
-                    self._set(stop, status="The AI provider failed; retrying shortly.")
+                    self._set(stop, status="Claude did not answer; retrying shortly.")
                 else:
                     last_bar = view.bars[-1]["ts"]
                     rounds += 1
@@ -217,7 +217,7 @@ class AgentRunner:
                         return
             stop.wait(self._poll)
 
-    def _round(self, config: RunConfig, chain: Chain, view: MarketView,
+    def _round(self, config: RunConfig, chain: Claude, view: MarketView,
                stop: threading.Event) -> dict:
         last = view.bars[-1]
         snapshot = build_snapshot(config.symbol, config.interval, view.bars, view.daily, view.vix)
@@ -226,7 +226,7 @@ class AgentRunner:
         replies = []
 
         def ask(system: str, text: str, as_json: bool = False):
-            reply = chain.complete(system, text, 1500, as_json)
+            reply = chain.complete(system, text, as_json)
             replies.append(reply)
             return reply
 

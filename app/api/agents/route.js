@@ -1,5 +1,4 @@
 import { isAdmin, adminRequired } from '../../lib/adminAuth';
-import { keysFromBody } from '../../lib/aiShared';
 import { agentsState, agentsStart, agentsStop } from '../../lib/agentsClient';
 import { cleanAgentSettings, unreachableState } from '../../lib/agentsView';
 
@@ -16,7 +15,8 @@ export async function GET() {
  * Start or stop the agents.
  *
  * Owner-only, like the other switches that change shared state: starting
- * spends AI credit for as long as the loop runs.
+ * spends Claude API credit for as long as the loop runs. The Claude key stays
+ * on the agents server; nothing here sends or receives one.
  */
 export async function POST(request) {
   if (!isAdmin(request)) return adminRequired();
@@ -30,7 +30,7 @@ export async function POST(request) {
 
   let res;
   if (body?.action === 'start') {
-    res = await agentsStart(cleanAgentSettings(body.settings), keysFromBody(body));
+    res = await agentsStart(cleanAgentSettings(body.settings));
   } else if (body?.action === 'stop') {
     res = await agentsStop();
   } else {

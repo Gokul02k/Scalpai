@@ -16,7 +16,12 @@ from urllib.request import Request, urlopen
 import pytest
 
 from engine.agents import debate
-from engine.agents.llm import Chain, LLMError, Reply, chain_from_keys
+from types import SimpleNamespace
+
+import anthropic
+
+from engine.agents import llm
+from engine.agents.llm import Claude, LLMError, Reply
 from engine.agents.runner import AgentRunner, AlreadyRunning, MarketView, RunConfig
 from engine.agents.server import GUARD_HEADER, make_handler
 from engine.agents.snapshot import build_snapshot
@@ -129,31 +134,9 @@ def test_run_config_defaults_and_limits():
             RunConfig.from_request(bad)
 
 
-# -- provider chain ---------------------------------------------------------
-
-def test_chain_falls_back_and_reports_every_failure():
-    def broken(*_):
-        raise LLMError("quota")
-
-    def works(system, prompt, max_tokens, as_json):
-        return Reply("ok", "groq", "m", 5, 7)
-
-    assert Chain([("gemini", broken), ("groq", works)]).complete("s", "p").text == "ok"
-    with pytest.raises(LLMError, match="gemini: quota"):
-        Chain([("gemini", broken)]).complete("s", "p")
-
-
-def test_chain_needs_a_key(monkeypatch):
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GROQ_API_KEY"):
-        monkeypatch.setenv(name, "")
-    with pytest.raises(LLMError, match="No AI key"):
-        chain_from_keys({"gemini": "your_gemini_api_key_here"})
-    assert chain_from_keys({"groq": "gsk_abc"}).names == ["groq"]
-
-
 # -- the loop ---------------------------------------------------------------
 
-class FakeChain(Chain):
+class FakeChain(Claude):
     def __init__(self, judge_text: str = judge(entry=25118, stop=25088, target=25178), fail: bool = False):
         self.calls: list[str] = []
         self.judge_text = judge_text
@@ -163,11 +146,11 @@ class FakeChain(Chain):
     def names(self):
         return ["fake"]
 
-    def complete(self, system, prompt, max_tokens=1200, as_json=False):
+    def complete(self, system, prompt, as_json=False):
         self.calls.append("judge" if as_json else "advocate")
         if self.fail:
-            raise LLMError("provider down")
-        return Reply(self.judge_text if as_json else "A case. Strength: 6/10", "fake", "m", 100, 20)
+            raise LLMError("Claude is down")
+        return Reply(self.judge_text if as_json else "A case. Strength: 6/10", "claude", "m", 100, 20)
 
 
 class FakeMarket:
@@ -289,7 +272,7 @@ def test_cannot_start_twice_and_stop_is_reported(tmp_path):
 
 @pytest.fixture
 def service(tmp_path, monkeypatch):
-    monkeypatch.setattr("engine.agents.server.chain_from_keys", lambda keys: FakeChain())
+    monkeypatch.setattr("engine.agents.server.claude_from_env", lambda: FakeChain())
     runner = make(FakeMarket(), tmp_path)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(runner))
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -321,11 +304,10 @@ def test_service_start_state_stop(service):
     assert call(base, "/health")[1] == {"ok": True, "service": "agents"}
     assert call(base, "/state")[1]["running"] is False
 
-    status, body = call(base, "/start", {"interval": "5m", "strategies": "fade gaps", "keys": {"gemini": "AIzaSECRET"}})
+    status, body = call(base, "/start", {"interval": "5m", "strategies": "fade gaps"})
     assert status == 200 and body["running"] is True
     assert body["config"]["strategies"] == "fade gaps"
     assert body["config"]["maxRounds"] == 60 and body["config"]["minConfidence"] == 70
-    assert "AIzaSECRET" not in json.dumps(call(base, "/state")[1])  # keys never echoed
 
     assert call(base, "/start", {})[0] == 409
     status, body = call(base, "/stop", {})
@@ -341,69 +323,98 @@ def test_service_rejects_posts_without_the_guard_header_and_bad_input(service):
     assert call(base, "/nope")[0] == 404
 
 
-# -- provider response shapes -------------------------------------------------
+def test_service_says_what_to_do_without_claude_credentials(service, monkeypatch):
+    base, runner = service
 
-class FakeResponse:
-    def __init__(self, payload, ok=True, status=200):
-        self._payload, self.ok, self.status_code = payload, ok, status
+    def missing():
+        raise LLMError("No Claude credentials found. Set ANTHROPIC_API_KEY in .env.local")
 
-    def json(self):
-        return self._payload
-
-
-def test_gemini_reply_is_parsed_and_asks_for_json_when_judging(monkeypatch):
-    from engine.agents import llm
-    sent = {}
-
-    def post(url, headers, json, timeout):
-        sent.update(url=url, headers=headers, body=json)
-        return FakeResponse({
-            "candidates": [{"content": {"parts": [{"text": "Hello "}, {"text": "there"}]}}],
-            "usageMetadata": {"promptTokenCount": 900, "candidatesTokenCount": 80, "thoughtsTokenCount": 120},
-        })
-
-    monkeypatch.setattr(llm.requests, "post", post)
-    r = llm.gemini_complete("KEY", "gemini-x", "SYS", "PROMPT", 1500, as_json=True)
-    assert (r.text, r.provider, r.model, r.tokens_in, r.tokens_out) == ("Hello there", "gemini", "gemini-x", 900, 200)
-    assert sent["url"].endswith("/models/gemini-x:generateContent")
-    assert sent["headers"]["x-goog-api-key"] == "KEY" and "KEY" not in sent["url"]
-    assert sent["body"]["generationConfig"]["responseMimeType"] == "application/json"
-    assert sent["body"]["systemInstruction"]["parts"][0]["text"] == "SYS"
+    monkeypatch.setattr("engine.agents.server.claude_from_env", missing)
+    status, body = call(base, "/start", {})
+    assert status == 400 and body["needsKey"] is True and "ANTHROPIC_API_KEY" in body["error"]
+    assert runner.state()["running"] is False
 
 
-def test_groq_reply_is_parsed(monkeypatch):
-    from engine.agents import llm
-    sent = {}
+# -- the Claude client ---------------------------------------------------------
 
-    def post(url, headers, json, timeout):
-        sent.update(headers=headers, body=json)
-        return FakeResponse({"choices": [{"message": {"content": " hi "}}],
-                             "usage": {"prompt_tokens": 50, "completion_tokens": 9}})
+class FakeMessages:
+    def __init__(self, response=None, error=None):
+        self.response, self.error, self.sent = response, error, []
 
-    monkeypatch.setattr(llm.requests, "post", post)
-    r = llm.groq_complete("KEY", "m", "SYS", "PROMPT", 800)
-    assert (r.text, r.provider, r.tokens_in, r.tokens_out) == ("hi", "groq", 50, 9)
-    assert sent["headers"]["Authorization"] == "Bearer KEY"
-    assert "response_format" not in sent["body"]
-    assert sent["body"]["messages"][0] == {"role": "system", "content": "SYS"}
+    def create(self, **kwargs):
+        self.sent.append(kwargs)
+        if self.error:
+            raise self.error
+        return self.response
 
 
-def test_provider_errors_and_empty_replies_raise(monkeypatch):
-    from engine.agents import llm
+def fake_client(messages):
+    return SimpleNamespace(beta=SimpleNamespace(messages=messages))
 
-    monkeypatch.setattr(llm.requests, "post", lambda *a, **k: FakeResponse(
-        {"error": {"message": "API key not valid"}}, ok=False, status=400))
-    with pytest.raises(LLMError, match="API key not valid"):
-        llm.gemini_complete("KEY", "m", "s", "p", 100)
 
-    monkeypatch.setattr(llm.requests, "post", lambda *a, **k: FakeResponse(
-        {"candidates": [{"finishReason": "MAX_TOKENS"}]}))
-    with pytest.raises(LLMError, match="MAX_TOKENS"):
-        llm.gemini_complete("KEY", "m", "s", "p", 100)
+def response(text="hello", stop_reason="end_turn", model="claude-opus-5-5"):
+    blocks = [SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text=text)]
+    return SimpleNamespace(content=blocks, stop_reason=stop_reason, model=model,
+                           usage=SimpleNamespace(input_tokens=900, output_tokens=210))
 
-    def boom(*a, **k):
-        raise llm.requests.ConnectionError("dns")
 
-    monkeypatch.setattr(llm.requests, "post", boom)
-    with pytest.raises(LLMError, match="network error"):
-        llm.groq_complete("KEY", "m", "s", "p", 100)
+def test_analysts_and_judge_are_asked_differently():
+    messages = FakeMessages(response(' {"action": "WAIT"} '))
+    claude = Claude(fake_client(messages), advocate_model="claude-haiku-5-5", judge_model="claude-sonnet-5-5")
+    assert claude.names == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+
+    r = claude.complete("SYS", "PROMPT")
+    assert (r.text, r.provider, r.tokens_in, r.tokens_out) == ('{"action": "WAIT"}', "claude", 900, 210)
+    sent = messages.sent[0]
+    assert sent["model"] == "claude-haiku-5-5" and sent["system"] == "SYS"
+    assert sent["messages"] == [{"role": "user", "content": "PROMPT"}]
+    assert sent["output_config"] == {"effort": "low"}
+    assert sent["fallbacks"] == "default" and sent["betas"] == [llm.FALLBACK_BETA]
+    # Rejected by current Claude models, so they must never be sent.
+    assert "temperature" not in sent and "thinking" not in sent
+
+    claude.complete("SYS", "PROMPT", as_json=True)
+    judged = messages.sent[1]
+    assert judged["model"] == "claude-sonnet-5-5"
+    assert judged["output_config"]["effort"] == "medium"
+    assert judged["output_config"]["format"] == {"type": "json_schema", "schema": llm.VERDICT_SCHEMA}
+
+
+def test_verdict_schema_matches_what_the_parser_reads():
+    props = llm.VERDICT_SCHEMA["properties"]
+    assert set(props) == set(llm.VERDICT_SCHEMA["required"]) == {
+        "action", "confidence", "entry", "stop", "target", "reason"}
+    assert props["action"]["enum"] == ["BUY", "SELL", "WAIT"]
+    assert llm.VERDICT_SCHEMA["additionalProperties"] is False
+
+
+def test_refusals_and_empty_answers_raise():
+    with pytest.raises(LLMError, match="declined"):
+        Claude(fake_client(FakeMessages(response(stop_reason="refusal")))).complete("s", "p")
+    with pytest.raises(LLMError, match="no text"):
+        Claude(fake_client(FakeMessages(response(text="  ", stop_reason="max_tokens")))).complete("s", "p")
+
+
+def test_connection_failure_is_reported_plainly():
+    import httpx2
+
+    error = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.anthropic.com"))
+    with pytest.raises(LLMError, match="Could not reach the Claude API"):
+        Claude(fake_client(FakeMessages(error=error))).complete("s", "p")
+
+
+def test_empty_key_in_env_file_does_not_shadow_a_login(monkeypatch):
+    built = {}
+
+    def make(**kwargs):
+        built.update(kwargs, key=__import__("os").environ.get("ANTHROPIC_API_KEY"))
+        return fake_client(FakeMessages(response()))
+
+    monkeypatch.setattr(llm.anthropic, "Anthropic", make)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "  ")
+    monkeypatch.setenv("AGENTS_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("AGENTS_JUDGE_MODEL", "claude-opus-5-5")
+    monkeypatch.delenv("AGENTS_ADVOCATE_MODEL", raising=False)
+    claude = llm.claude_from_env()
+    assert built["key"] is None and built["max_retries"] == 1
+    assert (claude.advocate_model, claude.judge_model) == ("claude-sonnet-5-5", "claude-opus-5-5")
